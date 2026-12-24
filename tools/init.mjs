@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs';
+import { accessSync, closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { readCatalogIds } from '../dist/catalog.mjs';
 import { fillProject, fillRepositories, isModelId, isProjectId, isSafeCell, isSafeComponent } from '../dist/init.mjs';
 
 const realpath = realpathSync.native;
@@ -125,6 +126,12 @@ function outsideGit(path) {
   }
 }
 
+function requireNewDestination(path, destination = path) {
+  if (entry(path)) {
+    throw new Error(`製品フォルダは既に存在します: ${destination}。上書き・統合はしません。既存の台帳を使うか、別の製品 ID を指定してください。`);
+  }
+}
+
 function planDestination(privateInput, id, repositories) {
   const location = privateLocation(privateInput);
   const { canonical: privateRoot } = location;
@@ -139,40 +146,88 @@ function planDestination(privateInput, id, repositories) {
   const projectsIdentity = projectsEntry && directoryIdentity(projectsEntry);
   outsideGit(projects);
   const destination = join(projects, id);
-  if (entry(destination)) {
-    throw new Error(`製品フォルダは既に存在します: ${destination}。上書き・統合はしません。既存の台帳を使うか、別の製品 ID を指定してください。`);
-  }
+  requireNewDestination(destination);
   return { privateRoot, destination, location, projectsIdentity };
 }
 
-function writeDocuments({ location, projectsIdentity }, id, documents) {
+const linuxPython = '/usr/bin/python3';
+const publicationUnavailable = () => new Error('安全に上書きせずに公開できません。Linux では /usr/bin/python3 と renameat2(RENAME_NOREPLACE) に対応した環境が必要です。');
+
+function publishDirectory(pending, id, destination) {
+  try {
+    if (process.platform === 'win32') {
+      // Windows/libuv uses MoveFileExW, which cannot replace an existing directory.
+      renameSync(pending, id);
+    } else {
+      // GNU mv --no-clobber can fall back to a check and plain rename when
+      // RENAME_NOREPLACE is unsupported. Call renameat2 directly with no fallback.
+      execFileSync(linuxPython, ['-I', '-S', '-c', `
+import ctypes, os, sys
+rename = ctypes.CDLL(None).renameat2
+rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+AT_FDCWD, RENAME_NOREPLACE = -100, 1
+sys.exit(rename(AT_FDCWD, os.fsencode(sys.argv[1]), AT_FDCWD, os.fsencode(sys.argv[2]), RENAME_NOREPLACE) != 0)
+`, pending, id], { shell: false, env: {}, stdio: 'ignore' });
+    }
+  } catch (error) {
+    requireNewDestination(id, destination);
+    throw process.platform === 'linux' ? publicationUnavailable() : error;
+  }
+  if (entry(pending)) {
+    requireNewDestination(id, destination);
+    throw publicationUnavailable();
+  }
+}
+
+function writeDocuments({ destination, location, projectsIdentity }, id, documents) {
+  if (process.platform === 'linux') {
+    try { accessSync(linuxPython, constants.X_OK); } catch { throw publicationUnavailable(); }
+  } else if (process.platform !== 'win32') {
+    throw publicationUnavailable();
+  }
+  const changed = () => new Error('確認中に保存先が変わったため中止しました。');
   function enter(name, expected) {
-    if (directoryIdentity(entry(name)) !== expected) throw new Error('確認中に保存先が変わったため中止しました。');
+    if (directoryIdentity(entry(name)) !== expected) throw changed();
     process.chdir(name);
-    if (directoryIdentity(entry('.')) !== expected) throw new Error('確認中に保存先が変わったため中止しました。');
+    if (directoryIdentity(entry('.')) !== expected) throw changed();
   }
 
   function createAndEnter(name) {
     mkdirSync(name, { mode: 0o700 });
-    enter(name, directoryIdentity(entry(name)));
+    const identity = directoryIdentity(entry(name));
+    enter(name, identity);
+    return identity;
   }
 
   // Walk the checked directories before using single-component relative writes,
   // so an ancestor's name is not resolved again after entering it.
   const { root } = parse(location.path);
   const parts = relative(root, location.path).split(sep).filter(Boolean);
-  enter(root, location.identities[0]);
+  const identities = [...location.identities];
+  enter(root, identities[0]);
   for (const [index, part] of parts.entries()) {
-    const expected = location.identities[index + 1];
+    const expected = identities[index + 1];
     if (expected) enter(part, expected);
-    else createAndEnter(part);
+    else identities.push(createAndEnter(part));
   }
   if (projectsIdentity) enter('Projects', projectsIdentity);
-  else createAndEnter('Projects');
-  createAndEnter(id);
+  else projectsIdentity = createAndEnter('Projects');
+  identities.push(projectsIdentity);
+
+  // A dot-prefixed name cannot be a product ID. Leave interrupted attempts alone.
+  const pending = mkdtempSync('.owc-init-');
+  const pendingIdentity = directoryIdentity(entry(pending));
+  enter(pending, pendingIdentity);
   for (const [index, name] of filenames.entries()) {
     writeFileSync(name, documents[index], { flag: 'wx', mode: 0o600 });
   }
+  enter('..', projectsIdentity);
+  const current = privateLocation(join(location.path, 'Projects'));
+  if (!current.exists || current.identities.length !== identities.length ||
+      current.identities.some((identity, index) => identity !== identities[index]) ||
+      directoryIdentity(entry(pending)) !== pendingIdentity) throw changed();
+  requireNewDestination(id, destination);
+  publishDirectory(pending, id, destination);
 }
 
 function executableHeader(path) {
@@ -230,17 +285,20 @@ function orcaExecutable() {
   throw new Error(`信頼できる PATH に実行可能な ${name} を指定してください。シェルのラッパーは自動選択しません。${explicit}--orca を外して再実行できます。`);
 }
 
-function fillOrcaRepositories(repositories, explicitExecutable) {
-  const executable = explicitExecutable ?? orcaExecutable();
+function orcaJson(executable, args) {
+  const output = execFileSync(executable, args, {
+    shell: false, windowsHide: true, timeout: 3000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(output));
+}
+
+function fillOrcaRepositories(repositories, executable) {
   const repoIds = new Set();
   const selectors = new Set();
   for (const repository of repositories) {
     try {
-      const output = execFileSync(executable, ['worktree', 'show', '--worktree', `path:${repository.path}`, '--json'], {
-        shell: false, windowsHide: true, timeout: 3000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      const envelope = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(output));
+      const envelope = orcaJson(executable, ['worktree', 'show', '--worktree', `path:${repository.path}`, '--json']);
       const result = envelope?.result;
       const worktree = result?.worktree;
       const address = worktree?.address;
@@ -261,47 +319,80 @@ function fillOrcaRepositories(repositories, explicitExecutable) {
   }
 }
 
+async function selectOrcaModel(repositories, executable, agent, ask) {
+  let common;
+  for (const { selector } of repositories) {
+    try {
+      const envelope = orcaJson(executable, ['agent', 'models', '--agent', agent, '--worktree', selector, '--json']);
+      const ids = readCatalogIds(0, agent, envelope);
+      if (typeof ids === 'string') throw new Error();
+      // Keep the first listing's order, even when later listings use a different one.
+      common = common ? common.filter((id) => ids.has(id)) : [...ids].filter(isModelId);
+    } catch {
+      throw new Error('Orca のモデル一覧を確認できませんでした。台帳は作成しません。');
+    }
+  }
+  if (!common.length) throw new Error('すべての Git ルートに共通する有効なモデル ID がありません。');
+  common.forEach((id, index) => console.log(`  ${index + 1}. ${id}`));
+  const answer = await ask('Worker モデル ID の番号（既定なし）:');
+  const index = Number(answer);
+  if (!Number.isSafeInteger(index) || index < 1 || index > common.length || String(index) !== answer) {
+    throw new Error('一覧にある番号を半角数字で入力してください。');
+  }
+  return common[index - 1];
+}
+
 function distributionVersion(templates) {
   const head = entry(join(distribution, '.git')) && gitRoot(distribution) === distribution &&
     git(distribution, 'rev-parse', '--verify', 'HEAD');
   if (head && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head)) return `Git HEAD: \`${head}\``;
   const hash = createHash('sha256');
-  const files = ['tools/init.mjs', 'dist/init.mjs', ...filenames.map((name) => `templates/workspace/${name}`)];
-  const bytes = [...files.slice(0, 2).map((name) => readFileSync(join(distribution, name))), ...templates];
-  for (const [index, name] of files.entries()) {
-    hash.update(`${name}\0${bytes[index].length}\0`).update(bytes[index]);
+  const files = ['tools/init.mjs', 'dist/init.mjs', 'dist/catalog.mjs'];
+  const inputs = [
+    ...files.map((name) => [name, readFileSync(join(distribution, name))]),
+    ...filenames.map((name, index) => [`templates/workspace/${name}`, templates[index]]),
+  ];
+  for (const [name, bytes] of inputs) {
+    hash.update(`${name}\0${bytes.length}\0`).update(bytes);
   }
   return `初期化ツール・台帳テンプレートの内容指紋（SHA-256）: \`${hash.digest('hex')}\``;
 }
 
 async function main(args) {
   if (args.length === 1 && args[0] === '--help') {
-    console.log(`使い方: node tools/init.mjs [--dry-run] [--orca [--orca-cli <絶対パス>]] または --help
-Git と Node.js が必要です。非公開ルート、製品 ID、Worker モデル ID、Git ルートを順に入力します。
+    console.log(`使い方: node tools/init.mjs [--dry-run] [--orca [--orca-cli <絶対パス>] [--select-model <copilot|codex>]] または --help
+Git と Node.js が必要です。通常は非公開ルート、製品 ID、Worker モデル ID、Git ルートを順に入力します。
 非公開ルートは空行でホーム直下の OWC-Private。新規の場合は既存の親の直下を指定してください。
 Git ルートは1行に1件入力し、空行で終了します。パスはローカルの絶対パスを指定してください。
 パスを囲む二重引用符はそのまま貼り付けられます。
 プレビューの後に yes と入力すると、非公開ルートの Projects 配下に台帳2枚を新規作成します。
 --dry-run は台帳の全文を表示するだけで、書き込みません。既存の製品フォルダは上書きしません。
+保存は Windows または Linux に対応します。Linux では /usr/bin/python3 と renameat2(RENAME_NOREPLACE) に対応した環境が必要です。
 --orca は入力した Git ルートだけをローカル Orca に照会し、repo ID とセレクターを確認します。--dry-run と併用できます。
 --orca-cli <絶対パス> は Linux 専用。--orca と併用し、信頼できる orca-ide を明示します。Windows は PATH 上の orca.exe のみです。
-通常は Orca に接続しません。モデルや設定の照会・変更は行いません。`);
+--select-model <copilot|codex> は --orca と併用します。モデル ID の手入力を省き、Git ルート照合後に共通の候補を番号で選びます。既定値はありません。
+--orca を付けない場合は Orca に接続しません。--select-model を付けない場合はモデル一覧を照会しません。設定は変更しません。`);
     return;
   }
   const flags = new Set();
   let orcaPath;
+  let modelAgent;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (flags.has(arg) || !['--dry-run', '--orca', '--orca-cli'].includes(arg)) {
+    if (flags.has(arg) || !['--dry-run', '--orca', '--orca-cli', '--select-model'].includes(arg)) {
       throw new Error('不明または重複した引数です。--help を参照してください。');
     }
     flags.add(arg);
     if (arg === '--orca-cli') {
       orcaPath = args[++i];
       if (!orcaPath || !isAbsolute(orcaPath)) throw new Error('--orca-cli には orca-ide の絶対パスが必要です。');
+    } else if (arg === '--select-model') {
+      modelAgent = args[++i];
+      if (modelAgent !== 'copilot' && modelAgent !== 'codex') throw new Error('--select-model には copilot または codex を指定してください。');
     }
   }
   if (orcaPath && !flags.has('--orca')) throw new Error('--orca-cli は --orca と併用してください。');
+  if (modelAgent && !flags.has('--orca')) throw new Error('--select-model は --orca と併用してください。');
   const explicitExecutable = orcaPath && explicitOrcaExecutable(orcaPath);
   const dryRun = flags.has('--dry-run');
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -323,8 +414,11 @@ Git ルートは1行に1件入力し、空行で終了します。パスはロ�
     if (JSON.stringify(initialPlan.location) !== JSON.stringify(initialLocation)) {
       throw new Error('確認中に保存先が変わったため中止しました。');
     }
-    const model = await ask('Worker モデル ID:');
-    if (!isModelId(model)) throw new Error('Worker の明示的なモデル ID を指定してください。auto・既定値・例示値は使用できません。');
+    let model;
+    if (!modelAgent) {
+      model = await ask('Worker モデル ID:');
+      if (!isModelId(model)) throw new Error('Worker の明示的なモデル ID を指定してください。auto・既定値・例示値は使用できません。');
+    }
     const repositories = [];
     for (;;) {
       const input = await ask('既存の Git ルート（絶対パス、1行に1件、空行で終了）:');
@@ -346,7 +440,11 @@ Git ルートは1行に1件入力し、空行で終了します。パスはロ�
     if (JSON.stringify(plan) !== JSON.stringify(initialPlan)) {
       throw new Error('確認中に保存先が変わったため中止しました。');
     }
-    if (flags.has('--orca')) fillOrcaRepositories(repositories, explicitExecutable);
+    if (flags.has('--orca')) {
+      const executable = explicitExecutable ?? orcaExecutable();
+      fillOrcaRepositories(repositories, executable);
+      if (modelAgent) model = await selectOrcaModel(repositories, executable, modelAgent, ask);
+    }
     const { privateRoot, destination } = plan;
     const templates = filenames.map((name) => readFileSync(join(distribution, 'templates', 'workspace', name)));
     const version = distributionVersion(templates);

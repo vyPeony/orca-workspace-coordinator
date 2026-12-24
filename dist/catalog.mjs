@@ -10,10 +10,8 @@ function hasErrors(value) {
     return (error !== undefined && error !== null) ||
         (errors !== undefined && errors !== null && !(Array.isArray(errors) && errors.length === 0));
 }
-// A listing match is evidence of presence only, not launch authorization.
-export function evaluateCatalog(exitCode, agent, model, envelope) {
-    if (!Number.isSafeInteger(exitCode) || (agent !== 'copilot' && agent !== 'codex') ||
-        !isTrimmedString(model) || placeholders.test(model))
+export function readCatalogIds(exitCode, agent, envelope) {
+    if (!Number.isSafeInteger(exitCode) || (agent !== 'copilot' && agent !== 'codex'))
         return 'INVALID_ARGS';
     if (exitCode !== 0)
         return 'ORCA_EXIT_NONZERO';
@@ -50,5 +48,14 @@ export function evaluateCatalog(exitCode, agent, model, envelope) {
             return 'DUPLICATE_MODEL_ID';
         ids.add(row.id);
     }
+    return ids;
+}
+// A listing match is evidence of presence only, not launch authorization.
+export function evaluateCatalog(exitCode, agent, model, envelope) {
+    if (!isTrimmedString(model) || placeholders.test(model))
+        return 'INVALID_ARGS';
+    const ids = readCatalogIds(exitCode, agent, envelope);
+    if (typeof ids === 'string')
+        return ids;
     return ids.has(model) ? 'LISTED' : 'NOT_LISTED';
 }

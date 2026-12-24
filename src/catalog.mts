@@ -14,10 +14,8 @@ function hasErrors(value: Record<string, unknown>): boolean {
     (errors !== undefined && errors !== null && !(Array.isArray(errors) && errors.length === 0));
 }
 
-// A listing match is evidence of presence only, not launch authorization.
-export function evaluateCatalog(exitCode: number, agent: string, model: string, envelope: unknown) {
-  if (!Number.isSafeInteger(exitCode) || (agent !== 'copilot' && agent !== 'codex') ||
-      !isTrimmedString(model) || placeholders.test(model)) return 'INVALID_ARGS';
+export function readCatalogIds(exitCode: number, agent: string, envelope: unknown) {
+  if (!Number.isSafeInteger(exitCode) || (agent !== 'copilot' && agent !== 'codex')) return 'INVALID_ARGS';
   if (exitCode !== 0) return 'ORCA_EXIT_NONZERO';
   if (!isRecord(envelope)) return 'INVALID_ENVELOPE';
   if (envelope.ok !== true) return 'ORCA_NOT_OK';
@@ -40,5 +38,13 @@ export function evaluateCatalog(exitCode: number, agent: string, model: string, 
     if (ids.has(row.id)) return 'DUPLICATE_MODEL_ID';
     ids.add(row.id);
   }
+  return ids;
+}
+
+// A listing match is evidence of presence only, not launch authorization.
+export function evaluateCatalog(exitCode: number, agent: string, model: string, envelope: unknown) {
+  if (!isTrimmedString(model) || placeholders.test(model)) return 'INVALID_ARGS';
+  const ids = readCatalogIds(exitCode, agent, envelope);
+  if (typeof ids === 'string') return ids;
   return ids.has(model) ? 'LISTED' : 'NOT_LISTED';
 }

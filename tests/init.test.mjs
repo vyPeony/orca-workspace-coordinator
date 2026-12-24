@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { accessSync, constants, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,7 +37,7 @@ const rows = (md) => md.split('\n').filter((line) => line.startsWith('|')).map((
 
 function zipCopy(parent) {
   const distribution = join(parent, '別の 配布物');
-  for (const file of ['tools/init.mjs', 'dist/init.mjs', 'templates/workspace/PROJECT.md', 'templates/workspace/REPOSITORIES.md']) {
+  for (const file of ['tools/init.mjs', 'dist/init.mjs', 'dist/catalog.mjs', 'templates/workspace/PROJECT.md', 'templates/workspace/REPOSITORIES.md']) {
     cpSync(join(source, file), join(distribution, file));
   }
   return distribution;
@@ -77,10 +77,139 @@ test('日本語で2枚だけ作成し、ZIP は親 Git ではなく内容指紋�
   assert.match(result.stdout, /プレビュー[\s\S]*yes[\s\S]*作成しました/);
 });
 
+test('ZIP の内容指紋は dist/catalog.mjs だけの変更でも変わる', (t) => {
+  const f = fixture(t);
+  const distribution = zipCopy(f.root);
+  const preview = () => {
+    const result = run(f, { cli: join(distribution, 'tools', 'init.mjs'), args: ['--dry-run'] });
+    assert.equal(result.status, 0, result.stderr);
+    const fingerprint = result.stdout.match(/内容指紋.*SHA-256.*([a-f0-9]{64})/)?.[1];
+    assert.ok(fingerprint);
+    return fingerprint;
+  };
+  const original = preview();
+  const catalog = join(distribution, 'dist/catalog.mjs');
+  writeFileSync(catalog, `${readFileSync(catalog, 'utf8')}\n// ZIP fixture\n`);
+  assert.notEqual(preview(), original);
+});
+
 const answers = (f, overrides = {}) => {
   const { privateRoot = f.privateRoot, id = '架空製品', model = 'vendor/model-1', repos = [f.repo], confirm = 'yes' } = overrides;
   return [privateRoot, id, model, ...repos, '', confirm, ''].join('\n');
 };
+
+function interceptSecondWrite(f, action) {
+  const preload = join(f.root, 'intercept-write.cjs');
+  writeFileSync(preload, `
+    const fs = require('node:fs');
+    const { basename, join } = require('node:path');
+    const write = fs.writeFileSync;
+    fs.writeFileSync = (path, data, options) => {
+      if (basename(path) !== 'REPOSITORIES.md') return write(path, data, options);
+      ${action}
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+  return run(f, { env: { NODE_OPTIONS: `--require="${preload}"`, OWC_TEST_PROJECTS: join(f.privateRoot, 'Projects') } });
+}
+
+test('2枚目の部分書き込みで強制終了しても、同じ製品 ID で再実行できる', (t) => {
+  const f = fixture(t);
+  const projects = join(f.privateRoot, 'Projects');
+  const dest = join(projects, '架空製品');
+  const interrupted = interceptSecondWrite(f, `
+    write(path, data.slice(0, 12), options);
+    process.exit(85);
+  `);
+  assert.equal(interrupted.status, 85, interrupted.stderr);
+  assert.doesNotMatch(interrupted.stdout, /作成しました/);
+
+  const [pending, ...others] = readdirSync(projects);
+  assert.ok(pending);
+  assert.deepEqual(others, []);
+  const pendingDir = join(projects, pending);
+  const project = readFileSync(join(pendingDir, 'PROJECT.md'), 'utf8');
+  const partial = readFileSync(join(pendingDir, 'REPOSITORIES.md'), 'utf8');
+  assert.equal(partial.length, 12);
+
+  const retry = run(f);
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.notEqual(pendingDir, dest);
+  assert.deepEqual(readdirSync(dest).sort(), ['PROJECT.md', 'REPOSITORIES.md']);
+  assert.equal(readFileSync(join(dest, 'PROJECT.md'), 'utf8'), project);
+  const repositories = readFileSync(join(dest, 'REPOSITORIES.md'), 'utf8');
+  assert.ok(repositories.startsWith(partial));
+  assert.match(repositories, /架空 Repo/);
+  assert.equal(readFileSync(join(pendingDir, 'REPOSITORIES.md'), 'utf8'), partial);
+});
+
+test('準備中に別の処理が作った片方だけの台帳を上書き・補完しない', (t) => {
+  const f = fixture(t);
+  const dest = join(f.privateRoot, 'Projects', '架空製品');
+  const result = interceptSecondWrite(f, `
+    write(path, data, options);
+    const dest = join(process.env.OWC_TEST_PROJECTS, '架空製品');
+    fs.mkdirSync(dest);
+    write(join(dest, 'REPOSITORIES.md'), '個人編集');
+  `);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /既存の台帳.*別の製品 ID/);
+  assert.doesNotMatch(result.stdout, /作成しました/);
+  assert.deepEqual(readdirSync(dest), ['REPOSITORIES.md']);
+  assert.equal(readFileSync(join(dest, 'REPOSITORIES.md'), 'utf8'), '個人編集');
+});
+
+test('公開直前の不在確認後に別の処理が作った空の製品フォルダを置き換えない', { skip: !['linux', 'win32'].includes(process.platform) }, (t) => {
+  const f = fixture(t);
+  const projects = join(f.privateRoot, 'Projects');
+  const dest = join(projects, '架空製品');
+  const preload = join(f.root, 'intercept-publication.cjs');
+  writeFileSync(preload, `
+    const fs = require('node:fs');
+    const { spawnSync } = require('node:child_process');
+    const lstat = fs.lstatSync;
+    fs.lstatSync = (path, ...args) => {
+      try {
+        return lstat(path, ...args);
+      } catch (error) {
+        if (path === '架空製品' && error.code === 'ENOENT') {
+          const competitor = spawnSync(process.execPath, ['-e', 'require("node:fs").mkdirSync(process.argv[1]);', path]);
+          if (competitor.status !== 0) throw new Error('Fixture could not create competing directory');
+          fs.writeFileSync('../competing-inode', String(lstat(path, { bigint: true }).ino));
+        }
+        throw error;
+      }
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+  const result = run(f, { env: { NODE_OPTIONS: `--require="${preload}"` } });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /上書き・統合はしません/);
+  assert.doesNotMatch(result.stdout, /作成しました/);
+  assert.deepEqual(readdirSync(dest), []);
+  assert.equal(String(lstatSync(dest, { bigint: true }).ino), readFileSync(join(f.privateRoot, 'competing-inode'), 'utf8'));
+  const [pending] = readdirSync(projects).filter((name) => name.startsWith('.owc-init-'));
+  assert.deepEqual(readdirSync(join(projects, pending)).sort(), ['PROJECT.md', 'REPOSITORIES.md']);
+});
+
+test('準備中に Projects が交換されたら元の親にも新しい親にも公開しない', { skip: process.platform === 'win32' }, (t) => {
+  const f = fixture(t);
+  const projects = join(f.privateRoot, 'Projects');
+  const old = join(f.privateRoot, 'Projects-original');
+  const result = interceptSecondWrite(f, `
+    write(path, data, options);
+    const projects = process.env.OWC_TEST_PROJECTS;
+    fs.renameSync(projects, projects + '-original');
+    fs.mkdirSync(projects);
+  `);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /保存先が変わった/);
+  assert.deepEqual(readdirSync(projects), []);
+  const [pending, ...others] = readdirSync(old);
+  assert.notEqual(pending, '架空製品');
+  assert.deepEqual(others, []);
+  assert.deepEqual(readdirSync(join(old, pending)).sort(), ['PROJECT.md', 'REPOSITORIES.md']);
+});
 
 const orcaPlatform = ['linux', 'win32'].includes(process.platform);
 
@@ -100,10 +229,10 @@ function orcaFixture(f) {
       appendFileSync(process.env.OWC_TEST_CALLS, JSON.stringify(args) + '\\n');
       if (process.env.OWC_TEST_HANG) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000);
       const response = process.env.OWC_TEST_RESPONSES
-        ? JSON.parse(process.env.OWC_TEST_RESPONSES)[args[3]] : process.env.OWC_TEST_RESPONSE;
+        ? JSON.parse(process.env.OWC_TEST_RESPONSES)[args[0] === 'agent' ? args[5] : args[3]] : process.env.OWC_TEST_RESPONSE;
       writeSync(1, process.env.OWC_TEST_FLOOD ? 'x'.repeat(2 * 1024 * 1024) : response);
       writeSync(2, '非公開の生出力');
-      process.exit(process.env.OWC_TEST_EXIT ? 1 : 0);
+      process.exit(process.env.OWC_TEST_EXIT || args[5] === process.env.OWC_TEST_FAILED_SELECTOR && args[0] === 'agent' ? 1 : 0);
     }
   `);
   return { calls, bin, env: { PATH: `${bin}${delimiter}${process.env.PATH}`, NODE_OPTIONS: `--require="${preload}"`, OWC_TEST_CALLS: calls } };
@@ -115,6 +244,130 @@ function orcaWorktree(path, overrides = {}) {
     address: { environment: 'local', worktree: 'identity:wt2:local:YWJj-ZGVm_0123' }, ...overrides,
   };
 }
+
+function modelSelectionFixture(t, agent = 'copilot') {
+  const f = fixture(t);
+  const fake = orcaFixture(f);
+  const second = join(f.root, 'Second');
+  mkdirSync(second);
+  git(second, 'init', '--quiet');
+  const worktrees = [orcaWorktree(f.repo), orcaWorktree(second, {
+    repoId: 'second-repo', address: { environment: 'local', worktree: 'identity:wt2:local:c2Vjb25k' },
+  })];
+  const selectors = worktrees.map((worktree) => worktree.address.worktree);
+  const showCalls = worktrees.map(({ path }) => ['worktree', 'show', '--worktree', `path:${path}`, '--json']);
+  const modelCalls = selectors.map((selector) => ['agent', 'models', '--agent', agent, '--worktree', selector, '--json']);
+  const catalog = (ids) => ({ ok: true, result: {
+    agent, origin: 'probe', models: ids.map((id) => ({ id, efforts: [], label: '非公開の応答ラベル' })),
+  } });
+  const responses = Object.fromEntries(worktrees.map((worktree) => [`path:${worktree.path}`, JSON.stringify({ ok: true, result: { worktree } })]));
+  const input = (...tail) => [f.privateRoot, '架空製品', f.repo, second, '', ...tail, ''].join('\n');
+  const select = (catalogs, input, { args = ['--orca', '--select-model', agent], overrides, env } = {}) => run(f, {
+    args, input, env: { ...fake.env, ...env, OWC_TEST_RESPONSES: JSON.stringify({ ...responses, ...overrides,
+      ...Object.fromEntries(catalogs.map((value, index) => [selectors[index], typeof value === 'string' ? value : JSON.stringify(value)])),
+    }) },
+  });
+  const calls = () => readFileSync(fake.calls, 'utf8').trim().split('\n').map(JSON.parse);
+  return { f, fake, selectors, showCalls, modelCalls, catalog, input, select, calls };
+}
+
+test('--select-model は照合後に単体照会し、先頭一覧順の共通 ID を番号で保存する', { skip: !orcaPlatform }, (t) => {
+  const s = modelSelectionFixture(t);
+  const result = s.select([
+    s.catalog(['first-only', 'vendor/model-z', 'vendor/auto', 'vendor/model-a', 'unsafe|id']),
+    s.catalog(['vendor/model-a', 'vendor/auto', 'vendor/model-z', 'unsafe|id', 'second-only']),
+  ], s.input('2', 'yes'));
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(s.calls(), [...s.showCalls, ...s.modelCalls]);
+  assert.deepEqual(result.stdout.match(/^\s*[12]\. vendor\/model-\w$/gm)?.map((line) => line.trim()), ['1. vendor/model-z', '2. vendor/model-a']);
+  assert.doesNotMatch(result.stdout + result.stderr, /first-only|second-only|vendor\/auto|unsafe\|id|非公開の(?:生出力|応答ラベル)/);
+  const project = readFileSync(join(s.f.privateRoot, 'Projects', '架空製品', 'PROJECT.md'), 'utf8');
+  assert.equal(rows(project).find(([label]) => label.startsWith('`workerModelId`'))[1], '`vendor/model-a`');
+});
+
+test('--select-model codex はドライランで選択結果だけをプレビューする', { skip: !orcaPlatform }, (t) => {
+  const s = modelSelectionFixture(t, 'codex');
+  const listing = s.catalog(['vendor/model-a']);
+  const result = s.select([listing, listing], s.input('1'), { args: ['--select-model', 'codex', '--dry-run', '--orca'] });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(s.calls(), [...s.showCalls, ...s.modelCalls]);
+  assert.match(result.stdout, /workerModelId.*`vendor\/model-a`/);
+  assert.doesNotMatch(result.stdout, /Worker モデル ID:\n|yes と入力/);
+  assert.deepEqual(readdirSync(s.f.privateRoot), []);
+});
+
+test('--select-model は不正な番号や EOF で候補を確定せずに停止する', { skip: !orcaPlatform }, (t) => {
+  const s = modelSelectionFixture(t);
+  const listing = s.catalog(['vendor/model-a']);
+  const inputs = ['', '0', '2', '-1', '+1', '01', '1.0', '1e0', '0x1', '１', ' 1', '1 ', '9007199254740993', 'vendor/model-a'];
+  for (const input of [...inputs.map((value) => s.input(value, 'yes')), s.input()]) {
+    const result = s.select([listing, listing], input);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /半角数字|入力が終了/);
+    assert.match(result.stdout, /1\. vendor\/model-a/);
+    assert.doesNotMatch(result.stdout, /プレビュー|yes と入力/);
+    assert.deepEqual(readdirSync(s.f.privateRoot), []);
+  }
+});
+
+test('--select-model は後続の照会失敗で先行候補も生の応答も表示しない', { skip: !orcaPlatform }, (t) => {
+  const s = modelSelectionFixture(t);
+  const listing = s.catalog(['private-fixture-model']);
+  const failure = '非公開の失敗詳細';
+  const badCatalogs = [
+    failure, { ...listing, ok: false, error: failure }, { ...listing, errors: [failure] },
+    { ...listing, result: [listing.result] },
+    ...[{ agent: 'codex' }, { unavailable: true }, { listingInProgress: true }, { waitExpired: true },
+      { error: failure }, { models: [{ id: 'private-fixture-model' }] },
+      { models: [...listing.result.models, ...listing.result.models] },
+    ].map((fields) => ({ ...listing, result: { ...listing.result, ...fields } })),
+  ];
+  for (const [catalog, options] of [...badCatalogs.map((bad) => [bad, undefined]),
+    [listing, { env: { OWC_TEST_FAILED_SELECTOR: s.selectors[1] } }],
+  ]) {
+    const result = s.select([listing, catalog], s.input('1', 'yes'), options);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /モデル一覧を確認できません/);
+    assert.doesNotMatch(result.stdout + result.stderr, /private-fixture-model|非公開の(?:生出力|応答ラベル|失敗詳細)|番号|プレビュー|yes と入力/);
+    assert.deepEqual(readdirSync(s.f.privateRoot), []);
+  }
+  assert.deepEqual(s.calls(), Array.from({ length: badCatalogs.length + 1 }, () => [...s.showCalls, ...s.modelCalls]).flat());
+});
+
+test('--select-model は共通する有効な候補がなければ保存しない', { skip: !orcaPlatform }, (t) => {
+  const s = modelSelectionFixture(t);
+  const result = s.select([s.catalog(['first-only', 'auto']), s.catalog(['second-only', 'auto'])], s.input('1', 'yes'));
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /共通する有効なモデル ID がありません/);
+  assert.doesNotMatch(result.stdout, /first-only|second-only|auto|番号|プレビュー|yes と入力/);
+  assert.deepEqual(s.calls(), [...s.showCalls, ...s.modelCalls]);
+  assert.deepEqual(readdirSync(s.f.privateRoot), []);
+});
+
+test('--select-model は全 Git ルートの Orca 照合に成功するまでモデル一覧を照会しない', { skip: !orcaPlatform }, (t) => {
+  const s = modelSelectionFixture(t);
+  const result = s.select([], s.input('1', 'yes'), { overrides: { [s.showCalls[1][3]]: '非公開の失敗詳細' } });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ローカル Git ルートを照合できません/);
+  assert.doesNotMatch(result.stdout + result.stderr, /非公開の失敗詳細|番号|プレビュー|yes と入力/);
+  assert.deepEqual(s.calls(), s.showCalls);
+  assert.deepEqual(readdirSync(s.f.privateRoot), []);
+});
+
+test('--select-model は --orca の欠落・Agent の不足や不正・重複を入力前に拒否する', { skip: !orcaPlatform }, (t) => {
+  const s = modelSelectionFixture(t);
+  for (const args of [
+    ['--select-model', 'copilot'], ['--orca', '--select-model'], ['--orca', '--select-model', 'COPILOT'],
+    ['--orca', '--select-model', '--dry-run'], ['--orca', '--select-model', 'copilot', '--select-model', 'codex'],
+  ]) {
+    const result = s.select([], '', { args });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /--select-model|重複した引数/);
+    assert.equal(result.stdout, '');
+  }
+  assert.throws(s.calls, { code: 'ENOENT' });
+  assert.deepEqual(readdirSync(s.f.privateRoot), []);
+});
 
 test('--orca は指定パスだけを照会し、repo ID と正確なセレクターだけを転記する', { skip: !orcaPlatform }, (t) => {
   const f = fixture(t);
@@ -321,6 +574,7 @@ test('--help は入力せずに使い方を表示する', (t) => {
   assert.match(result.stdout, /使い方: node tools\/init\.mjs.*--dry-run/);
   assert.match(result.stdout, /--orca.*ローカル Orca/);
   assert.match(result.stdout, /--orca-cli.*絶対パス/);
+  assert.match(result.stdout, /--select-model.*copilot.*codex/);
   assert.doesNotMatch(result.stdout, /絶対パス）:/);
   assert.deepEqual(readdirSync(f.privateRoot), []);
 });
