@@ -20,7 +20,7 @@
 ## 作業場所・起動記録
 
 - 実行環境: `local`
-- Run ID: 未確認
+- Run ID: `run-example-01`
 - Worktree セレクター: 未確認（未確認のまま起動・再利用しない。手作りしない）
 - Task Folder（絶対パス）: `D:\ExampleWork\Tasks\task-001`
 
@@ -36,6 +36,10 @@
 | `worker-example-01` | `task-example-01` | `dispatch-example-01` | `session-example-01` | `example-model-id` | `example-model-id` | 起動後の表示で一致を確認（架空例） |
 
 起動ごとに、当時の要求と観測を記録する。次回の要求モデルは[プロジェクト台帳](../../PROJECT.md) を照合し、この履歴の値を使い回さない。モデルが不明・不一致なら照合結果と未解決事項に残し、既定値で補わない。
+
+## 再割当前の完了記録
+
+- Run / Task / Dispatch / 完了通知 ID: `run-example-01` / `task-example-01` / `dispatch-example-01` / `msg-example-01` ｜ 成否と要約: 調査成功。API の応答契約を確認 ｜ 検証根拠・保存先: [判定根拠](../../Decisions/DECISION-001-status-source.md) と API 原資料を照合 ｜ 未解決・次手: 失敗時の文言を決める ｜ 後続 Dispatch: 未確認
 
 ## 再開用メモ
 
