@@ -1,0 +1,222 @@
+import { spawnSync } from 'node:child_process';
+import { lstatSync, realpathSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const OFFICIAL = 'https://github.com/vyPeony/orca-workspace-coordinator.git';
+const MAIN = 'refs/heads/main';
+const TRACKING = 'refs/remotes/origin/main';
+const PREVIOUS = 'refs/orca-workspace-coordinator/previous';
+const UPDATED = 'refs/orca-workspace-coordinator/updated';
+const ROLLED_BACK = 'refs/orca-workspace-coordinator/rolled-back';
+const TOOL = 'tools/update.mjs';
+const REQUIRED = [
+  'README.md', 'docs/update.md', TOOL, 'tools/init.mjs', 'dist/init.mjs',
+  'tools/check-model.mjs', 'dist/catalog.mjs', 'templates/bot/SOUL.md',
+  ...['ARCHITECTURE', 'DECISION', 'PROJECT', 'REPOSITORIES', 'TASK'].map((name) => `templates/workspace/${name}.md`),
+];
+const HELP = `使い方: 配布専用 Clone のルートで node tools/update.mjs [--check | --rollback | --help]
+  指定なし   origin/main を確認し、早送りだけで更新（巻き戻し中は main に復帰）
+  --check    main を取得して差分を表示（Git オブジェクトと FETCH_HEAD のみ更新）
+  --rollback 最後の更新直前の版へ一回だけ移動（通信なし、detached HEAD）
+  --help     この説明を表示
+更新対象はこのスクリプトを含む配布フォルダだけです。
+ZIP・開発用・個人データのある Clone では使わないでください。通常の完全 Clone と Git・Node.js が必要です。
+Git の空フォルダは検査対象外です。他の Git 操作やファイル編集と同時に実行しないでください。
+旧版にこのツールがない場合や更新の中断で記録が残らない場合は巻き戻しできません。
+配布物の互換性や内容の安全性は保証しません。`;
+
+// 一般的な専用 Clone の設定だけで操作する。外部フィルター・部分 Clone・疎チェックアウト等は非対応。
+const LOCAL_KEYS = new Set(`core.repositoryformatversion core.filemode core.bare core.logallrefupdates
+core.ignorecase core.symlinks core.autocrlf core.eol core.safecrlf core.precomposeunicode core.hookspath
+core.protectntfs core.protecthfs remote.origin.url remote.origin.fetch branch.main.remote branch.main.merge`
+  .split(/\s+/));
+const OPERATIONS = ['MERGE_HEAD', 'MERGE_AUTOSTASH', 'AUTO_MERGE', 'CHERRY_PICK_HEAD', 'REVERT_HEAD',
+  'REBASE_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer', 'BISECT_START', 'BISECT_LOG', 'index.lock'];
+const stop = (message) => { throw new Error(message); };
+const metadata = (path) => lstatSync(path, { throwIfNoEntry: false });
+const records = (text) => text.split('\0').slice(0, -1);
+
+// repoUrl は隔離済みのローカル Git fixture 専用。CLI の URL は引数・環境変数から受け取らない。
+export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, output = console.log } = {}) {
+  if (args.length === 1 && args[0] === '--help') return output(HELP);
+  if (args.length > 1 || (args.length && !['--check', '--rollback'].includes(args[0]))) {
+    stop('引数が不正です。--help を参照してください。');
+  }
+
+  cwd = realpathSync(cwd);
+  const dotGit = join(cwd, '.git');
+  if (!metadata(dotGit)?.isDirectory() || !metadata(join(dotGit, 'config'))?.isFile()
+      || metadata(join(dotGit, 'commondir'))) stop('配布専用 Clone のルートで実行してください（ZIP・リンクされた Worktree は対象外）。');
+  const fetchHead = metadata(join(dotGit, 'FETCH_HEAD'));
+  if (fetchHead && !fetchHead.isFile()) stop('通常ファイルではない FETCH_HEAD が見つかりました。');
+  if (['shallow', 'info/grafts', 'objects/info/alternates'].some((path) => metadata(join(dotGit, path)))) {
+    stop('履歴を省略・変更・共有する Clone は対象外です。');
+  }
+
+  const lookupEnv = { ...process.env };
+  for (const key of Object.keys(lookupEnv)) {
+    if (/^git_/i.test(key) && !/^GIT_CONFIG_(?:GLOBAL|SYSTEM|NOSYSTEM|COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/i.test(key)) delete lookupEnv[key];
+  }
+  const env = { ...lookupEnv, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' };
+  for (const key of Object.keys(env)) if (/^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/i.test(key)) delete env[key];
+  const flags = ['--no-pager', '--no-optional-locks', '--no-replace-objects',
+    '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+    '-c', 'core.protectNTFS=true', '-c', 'core.protectHFS=true', '-c', 'credential.helper=',
+    '-c', 'http.followRedirects=false', '-c', 'http.sslVerify=true', '-c', 'protocol.ext.allow=never',
+    '-c', 'protocol.allow=never', '-c', `protocol.${repoUrl === OFFICIAL ? 'https' : 'file'}.allow=always`,
+    '-c', 'fetch.fsckObjects=true', ...(process.platform === 'win32' ? ['-c', 'http.sslBackend=schannel'] : [])];
+  function command(params, { input, statuses = [0], lookup = false } = {}) {
+    const result = spawnSync('git', [...flags, ...params], { cwd, env: lookup ? lookupEnv : env,
+      encoding: 'utf8', windowsHide: true, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+      maxBuffer: 8 * 1024 * 1024, input });
+    // Git の出力には個人パスや URL が含まれ得るので、失敗時は操作名だけを表示する。
+    if (result.error || !statuses.includes(result.status)) stop(`Git の ${params[0]} に失敗しました。`);
+    return result;
+  }
+  const git = (...params) => command(params).stdout;
+  const oid = (ref) => git('rev-parse', '--verify', `${ref}^{commit}`).trim();
+  const optionalOid = (ref) => command(['rev-parse', '--verify', '--quiet', ref], { statuses: [0, 1] }).stdout.trim();
+  const ancestor = (older, newer) => command(['merge-base', '--is-ancestor', older, newer], { statuses: [0, 1] }).status === 0;
+  const symbolic = (ref) => command(['symbolic-ref', '-q', '--no-recurse', ref], { statuses: [0, 1] }).stdout.trim();
+  const branch = () => symbolic('HEAD');
+  function directRefs() {
+    if ([MAIN, TRACKING, PREVIOUS, UPDATED, ROLLED_BACK].some(symbolic)) stop('管理対象にシンボリック ref があります。');
+  }
+
+  const keys = records(git('config', '--local', '--no-includes', '--null', '--name-only', '--list'));
+  if (keys.some((key) => !LOCAL_KEYS.has(key))) stop('専用 Clone に未対応のローカル Git 設定があります。');
+  if (realpathSync(git('rev-parse', '--show-toplevel').replace(/\r?\n$/, '')) !== cwd) stop('Git ルートが一致しません。');
+  const exact = (key, value) => git('config', '--local', '--null', '--get-all', key) === `${value}\0`;
+  if (!exact('remote.origin.url', repoUrl) || [false, true].some((lookup) =>
+    command(['remote', 'get-url', '--all', 'origin'], { lookup }).stdout.replace(/\r?\n$/, '') !== repoUrl)) {
+    stop('origin が指定された配布元と一致しません（URL 書き換えも対象）。');
+  }
+  directRefs();
+  if (!exact('branch.main.remote', 'origin') || !exact('branch.main.merge', MAIN)
+      || git('rev-parse', '--symbolic-full-name', 'main@{upstream}').trim() !== TRACKING) {
+    stop('main が origin/main を追跡していません。');
+  }
+  // 改行形式だけは Clone 時の通常設定と揃える。外部プログラムを起動する設定は取り込まない。
+  for (const [key, allowed] of [['core.autocrlf', /^(true|false|input|yes|no|on|off|[01])$/i], ['core.eol', /^(lf|crlf|native)$/i]]) {
+    const result = command(['config', '--null', '--get', key], { lookup: true, statuses: [0, 1] });
+    if (result.status === 0) {
+      const value = records(result.stdout)[0] || (key === 'core.autocrlf' ? 'true' : '');
+      if (!allowed.test(value)) stop('Git の改行設定を確認できません。');
+      flags.push('-c', `${key}=${value}`);
+    }
+  }
+  function clean() {
+    if (OPERATIONS.some((name) => metadata(join(dotGit, name)))) stop('Git 操作が進行中です。');
+    if (records(git('ls-files', '-v', '-z')).some((entry) => !entry.startsWith('H '))
+        || git('status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching', '--ignore-submodules=none')) {
+      stop('作業ツリーまたはインデックスがクリーンではありません（未追跡・無視ファイルを含む）。');
+    }
+  }
+  clean();
+  const head = oid('HEAD');
+  const main = oid(MAIN);
+  const tracking = oid(TRACKING);
+  const current = branch();
+  if (!ancestor(main, tracking)) stop('main にローカルコミットがあるか、取得前の origin/main と分岐しています。');
+
+  function inspectTree(commit, needsUpdater = true) {
+    const files = new Set();
+    for (const entry of records(git('ls-tree', '-r', '-z', commit))) {
+      const split = entry.indexOf('\t');
+      if (!/^100(?:644|755) blob /.test(entry.slice(0, split))) stop('配布ツリーに通常ファイル以外（リンク・サブモジュール等）があります。');
+      files.add(entry.slice(split + 1));
+    }
+    const missing = REQUIRED.filter((file) => (needsUpdater || file !== TOOL) && !files.has(file));
+    if (missing.length) stop(`配布ツリーに必須ファイルがありません: ${missing.join(', ')}`);
+  }
+  inspectTree(main, false);
+
+  function summarize(from, to) {
+    if (from === to) return output('変更なし。');
+    const changes = records(git('diff', '--name-status', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', from, to, '--'));
+    output(`版: ${from} → ${to}`);
+    for (let i = 0; i < changes.length; i += 2) {
+      const [action, file] = changes.slice(i, i + 2);
+      const kind = file.startsWith('templates/') ? 'テンプレート（SOUL 含む）'
+        : /^(?:docs\/|.*\.md$)/i.test(file) ? '文書' : 'コード・その他';
+      output(`${kind}: ${action} ${JSON.stringify(file)}`);
+    }
+  }
+
+  const previous = optionalOid(PREVIOUS);
+  const updated = optionalOid(UPDATED);
+  const rolledBack = optionalOid(ROLLED_BACK);
+  const absent = '0'.repeat(main.length);
+  function updateRefs(...updates) {
+    directRefs();
+    command(['update-ref', '--no-deref', '--stdin'], { input: `${updates.join('\n')}\n` });
+  }
+
+  function unchanged() {
+    clean();
+    directRefs();
+    if (oid('HEAD') !== head || branch() !== current || oid(MAIN) !== main || oid(TRACKING) !== tracking
+        || optionalOid(PREVIOUS) !== previous || optionalOid(UPDATED) !== updated || optionalOid(ROLLED_BACK) !== rolledBack) {
+      stop('確認中に Git の状態が変わりました。');
+    }
+  }
+  function savedHead() {
+    return previous && updated === main && previous !== main
+      && optionalOid(`${previous}^{commit}`) === previous && ancestor(previous, main) ? previous : '';
+  }
+  if (args[0] === '--rollback') {
+    const saved = current === MAIN && !rolledBack ? savedHead() : '';
+    if (!saved) stop('管理された更新直後の main からだけ巻き戻しできます。');
+    inspectTree(saved);
+    summarize(head, saved);
+    unchanged();
+    updateRefs(`verify ${PREVIOUS} ${saved}`, `verify ${UPDATED} ${main}`, `create ${ROLLED_BACK} ${saved}`);
+    git('switch', '--detach', '--no-overwrite-ignore', saved);
+    if (oid('HEAD') !== saved || branch()) stop('巻き戻し結果を確認できません。');
+    output('配布物を巻き戻しました。次回の通常更新で main に復帰します。');
+    return;
+  }
+
+  const detached = current === '';
+  if (detached) {
+    if (savedHead() !== head || rolledBack !== head) stop('管理された巻き戻しではない detached HEAD です。');
+    inspectTree(head);
+  } else if (current !== MAIN) stop('main のクリーンな配布 Clone で実行してください。');
+
+  command(['fetch', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance', '--no-write-commit-graph',
+    '--refmap=', 'origin', MAIN]);
+  const target = oid('FETCH_HEAD');
+  if (!ancestor(tracking, target)) stop('配布元の main が早送りできない形で変更されています。');
+  inspectTree(target);
+  summarize(head, target);
+  if (args[0] === '--check' || (!detached && main === target)) return;
+
+  unchanged();
+  if (detached) {
+    git('switch', '--no-guess', '--no-overwrite-ignore', 'main');
+    if (oid('HEAD') !== main || branch() !== MAIN) stop('main への復帰結果を確認できません。');
+    updateRefs(`delete ${PREVIOUS} ${previous}`, `delete ${UPDATED} ${updated}`, `delete ${ROLLED_BACK} ${rolledBack}`);
+    if (main === target) return output('main に復帰しました。新しい更新はありません。');
+  }
+  if (target !== tracking) git('update-ref', '--no-deref', TRACKING, target, tracking);
+  git('merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--no-edit', target);
+  if (oid('HEAD') !== target || branch() !== MAIN) stop('更新結果を確認できません。');
+  updateRefs(
+    `update ${PREVIOUS} ${main} ${detached ? absent : previous || absent}`,
+    `update ${UPDATED} ${target} ${detached ? absent : updated || absent}`,
+    !detached && rolledBack ? `delete ${ROLLED_BACK} ${rolledBack}` : `verify ${ROLLED_BACK} ${absent}`,
+  );
+  output('更新しました。個人用テンプレートや Bot の設定には反映していません。');
+}
+
+const script = fileURLToPath(import.meta.url);
+if (process.argv[1] && metadata(resolve(process.argv[1])) && realpathSync(resolve(process.argv[1])) === realpathSync(script)) {
+  try {
+    runUpdate(process.argv.slice(2), { cwd: dirname(dirname(script)) });
+  } catch (error) {
+    console.error(`配布更新を中止: ${error.code ? 'ファイルまたは作業場所を確認できません。' : error.message}`);
+    process.exitCode = 1;
+  }
+}
