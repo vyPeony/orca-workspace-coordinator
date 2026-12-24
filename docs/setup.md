@@ -2,15 +2,7 @@
 
 ## 1. 配布物を取得
 
-業務ツリーでも個人データ置き場でもない任意の空の作業場所で、PowerShell から次を実行する。
-
-```powershell
-git clone https://github.com/vyPeony/orca-workspace-coordinator.git
-Set-Location orca-workspace-coordinator
-git rev-parse HEAD
-```
-
-または [GitHub](https://github.com/vyPeony/orca-workspace-coordinator) の Code → Download ZIP で取得、別フォルダへ展開し README.md がある階層を開く。取得版を個人メモに残す。インストーラーや追加 API キーは不要。
+繰り返し更新する場合は [README の Git 取得手順](../README.md) で専用コピーを一度だけ取得し、同じフォルダを使い続ける。開発用と兼用しない。ZIP は新しいフォルダに展開して使い、配布版を識別できるよう取得元を控える。インストーラーや追加 API キーは不要。
 
 ## 2. Orca と Copilot を確認
 
@@ -44,6 +36,10 @@ orca agent models --agent copilot --json
 
 ## 3. 個人領域を作る
 
+初回は [対話式の初期化](initialize.md) で2枚を生成できる。生成済みなら以下のコピーは不要。Orca の登録先とモデルの照合、Bot への反映は別に行う。
+
+### 手動でコピーする場合
+
 エクスプローラーで配布・業務ツリー外の任意の非公開ルートに `Projects\Atlas` を新規作成（Atlas は架空名）。同期・共有対象外か確認。`templates\workspace` から PROJECT.md と REPOSITORIES.md（必要な場合だけ ARCHITECTURE.md）を空の製品フォルダへコピー。既存なら上書きせず差分を手動統合する。
 
 - PROJECT のパス、projectId、workerModelId、モデル固定の要否、取得版を記入。固定必須の場合、事前拒否を実証するまで自律起動しない。Orca の Add project で対象のみ登録。複数なら非 Git 親を選ぶか Project Settings → Repositories & folders → Add で追加。repo ごとの Remote / Base branch と共有物を確認する。
@@ -58,6 +54,6 @@ Orca の Bots で製品専用 Bot を作成または選択し、設定で Copilo
 
 ## 更新と撤回
 
-先に [旧版を残して比較する手順](update.md) を読む。以下の pull は開発用コピーだけを対象とし、利用中の版を直接更新しない。
+専用 Clone の `Update.cmd` を使う。更新のたびに初期化や Bot への再反映はしない。ZIP 利用時や旧版への切り戻しは [更新手順](update.md) を参照。
 
-Clone は `git status --short` が空なら `git pull --ff-only`、ZIP は別の場所に展開。旧配布版と新版を比較してから個人版へ必要な変更だけ移す。個人版と旧版の差を公開しない。撤回時は新規依頼を止め、後から加えた変更を残して追記だけ戻し、元の権限にして新規 Chat で確認。Skill は導入前との差分だけを対象に管理画面で解除、または新設と確認できたリンクと共有コピーを他エージェントの利用がない場合に限り退避して installed を再確認。不明なら触らない。配布フォルダを外しても台帳・成果物・Worktree は削除しない。
+撤回時は新規依頼を止め、後から加えた変更を残して追記だけ戻し、元の権限にして新規 Chat で確認。Skill は導入前との差分だけを対象に管理画面で解除、または新設と確認できたリンクと共有コピーを他エージェントの利用がない場合に限り退避して installed を再確認。不明なら触らない。配布フォルダを外しても台帳・成果物・Worktree は削除しない。

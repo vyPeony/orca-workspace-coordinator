@@ -51,7 +51,7 @@
   <figure>
     <svg viewBox="0 0 390 721" width="390" height="721" role="img" aria-labelledby="map-title map-desc">
       <title id="map-title">製品別 Bot の作業フローと検証</title>
-      <desc id="map-desc">所有者が製品専用の Orca Bot Coordinator に依頼する。Coordinator は非公開の個人用 Markdown 台帳を読み書きし、必要な仕事を公式 Orchestration Skill 経由で Copilot Worker に渡す。Worker は案件別 Task Folder 内の選択済み Client と Server の Git Worktree で作業する。Coordinator は Worker の報告と Git の状態を照合する。公開テンプレートは運用経路の外にあり、必要な内容だけ本人が手動でコピーする。</desc>
+      <desc id="map-desc">所有者が製品専用の Orca Bot Coordinator に依頼する。Coordinator は非公開の個人用 Markdown 台帳を読み書きし、必要な仕事を公式 Orchestration Skill 経由で Copilot Worker に渡す。Worker は案件別 Task Folder 内の選択済み Client と Server の Git Worktree で作業する。Coordinator は Worker の報告と Git の状態を照合する。公開テンプレートは運用経路の外にあり、本人が初期化または手動コピーで台帳を作る。</desc>
       <defs>
         <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
           <path d="M40 0H0V40" fill="none" stroke="#334155" stroke-width=".55"/>
@@ -129,7 +129,7 @@
       <g class="node public">
         <rect class="box" x="9" y="633" width="372" height="75" rx="8"/>
         <text class="label amber" x="23" y="658">02　公開テンプレート（運用経路の外）</text>
-        <text class="detail" x="23" y="683">必要なひな形だけ本人が手動コピー</text>
+        <text class="detail" x="23" y="683">初期化または手動コピーで台帳を作成</text>
       </g>
     </svg>
     <figcaption>Client / Server は架空例。Task Folder は作業場所で、台帳の正本ではない。</figcaption>

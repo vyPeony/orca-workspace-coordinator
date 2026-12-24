@@ -4,20 +4,28 @@
 
 **自分の環境間で同じ手順とひな形を使うために公開しています。** 外部からの Issue や Pull Request は受け付けていません。ライセンスは設定していません。
 
+## Windows で使う操作は3つ
+
+| いつ | ダブルクリック | PowerShell での同じ操作 |
+| --- | --- | --- |
+| 新しい製品を登録する時だけ | `Setup.cmd` | `node ./tools/init.mjs` |
+| 新版を試す時 | `Update.cmd` | `node ./tools/update.mjs` |
+| 直前の配布版に戻す時 | `Rollback.cmd` | `node ./tools/update.mjs --rollback` |
+
+**いつもの更新は `Update.cmd` だけです。** 製品ごとに実行する必要はありません。台帳の作り直し、Bot の再作成、Skill の再導入も不要です。更新と復旧のボタンは Git で取得した専用コピーで使います。Windows 実機での確認状況は [検証記録](docs/validation-results.md) を参照してください。
+
 ## インストール
 
-専用のインストーラーはありません。配布物を取得し、台帳を2枚コピーして、対象の Bot に必要な規則だけを追加します。`npm install` や常駐サービスの登録は不要です。
+### 1. 最初の1回だけ Git で取得する
 
-### 1. 配布物を取得する
-
-GitHub の **Code → Download ZIP** から取得し、新しいフォルダに展開します。Git を使う場合は、業務リポジトリと個人用の台帳の外で PowerShell を開き、次を実行します。
+Git と Node.js を用意します。業務リポジトリと個人用の台帳の外で PowerShell を開きます。開発用の Clone がある場合も、試用には別のフォルダを使います。
 
 ```powershell
 git clone https://github.com/vyPeony/orca-workspace-coordinator.git
-git -C orca-workspace-coordinator rev-parse HEAD
+Set-Location orca-workspace-coordinator
 ```
 
-取得したコミットを控えます。ZIP の場合も、取得元のコミットを確認しておくと更新時に差分を比較できます。
+このフォルダを次回以降も使います。`npm install`、管理者権限、常駐サービスの登録は不要です。GitHub から ZIP を展開するだけでも台帳は作れますが、[更新は別フォルダへの展開](docs/update.md)になります。
 
 | 保存場所 | 置くもの |
 | --- | --- |
@@ -40,9 +48,13 @@ orca skills install --skill orchestration --dry-run
 
 ### 3. 製品の台帳を作る
 
-非公開フォルダに製品ごとの空フォルダを作り、次の2枚を同名でコピーします。**記入するのはコピー先だけです。**
+`Setup.cmd` を開き、保存先、製品 ID、Worker のモデル ID、対象リポジトリのパスを入力します。パスは1行に1件です。空行で入力を終え、保存先と対象を確認して `yes` で作成します。
 
-- [PROJECT.md](templates/workspace/PROJECT.md)：製品 ID、個人領域の絶対パス、対象範囲、Worker のモデル ID と固定の要否、配布物の取得版を記録します。
+Orca に登録済みのローカル Git ルートなら、手入力を減らすために **`Setup.cmd` の代わりに** `node ./tools/init.mjs --orca` で始めます。プレビューだけなら `--dry-run` を付けます。
+
+[初期化の手順と自動入力の範囲](docs/initialize.md)を確認してください。初期化だけでは Worker は起動しません。Node.js を使わない場合は、非公開の `Projects` の下に製品ごとの空フォルダを作り、次の2枚を同名でコピーします。**記入するのはコピー先だけです。**
+
+- [PROJECT.md](templates/workspace/PROJECT.md)：製品 ID、個人領域の絶対パス、対象範囲、Worker のモデル ID、固定の要否、取得版を記録します。初期化時はモデル固定を「必須」とします。
 - [REPOSITORIES.md](templates/workspace/REPOSITORIES.md)：Orca に登録したリポジトリと Workspace の対応、パス、ベースブランチ、資料の場所を記録します。
 
 [Atlas の記入例](examples/Atlas/) は架空のデータです。実際の案件が始まったら [タスク票](templates/workspace/TASK.md) を個人領域の `Tasks/active/` に案件名でコピーします。
@@ -57,12 +69,13 @@ Orca で対象の Bot を選び、Agent を GitHub Copilot、`Who can ask` を�
 
 ## 更新
 
-1. 進行中の案件の次の作業をタスク票に残し、個人用の台帳と対象 Bot の規則を非公開の場所にバックアップします。
-2. 旧版は残したまま、新版の ZIP を別フォルダに展開します。Git の場合も、使用中のフォルダを直接更新せず、別の空フォルダに Clone します。
-3. 前回適用したテンプレート、現在の個人版、新版の3つを比較します。必要な差分だけを手動で反映し、記入済みの台帳や `SOUL.md` を新版で上書きしません。
-4. 対象の製品と作業場所を再確認します。`PROJECT.md` の「取得版」と「Bot に適用した規則版」は別々に更新します。新版を取得しただけなら規則版は変えません。
+配布フォルダで `Update.cmd` を実行します。GitHub の `main` を確認するため通信します。変更の確認だけなら `node ./tools/update.mjs --check` を使います。新しい配布版は GitHub で公開した時点の内容で、Windows 検証済みのリリースとは限りません。
 
-問題があれば旧版のフォルダに戻し、Bot の規則は今回変更した部分だけを戻します。更新後に進んだ作業や個人メモは巻き戻しません。詳しくは [更新と復旧](docs/update.md) を参照します。
+- **変更なし、または説明資料・ツールだけが変わった場合**：ここで終了します。既存の台帳は触りません。
+- **テンプレートや Bot 規則が変わった場合**：既存製品にも必要な差分だけを確認します。自動上書きはしません。
+- **直前の版に戻したい場合**：`Rollback.cmd` を使います。個人データや後から変更した Bot の設定は巻き戻しません。
+
+[更新・復旧の詳細と停止時の対処](docs/update.md)
 
 ## アンインストール
 
