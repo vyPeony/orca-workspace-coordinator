@@ -6,6 +6,18 @@
 
 ## A｜親フォルダ起動とモデルの切り分け（旧②）
 
+**事前確認（読み取りのみ）**：Worker と同じホスト・同じユーザー設定を使う端末で実行する。各コマンドを別々に確認する。
+
+```powershell
+copilot --version
+copilot help agents | Select-String -SimpleMatch 'model-policy','modelPolicy'
+copilot help config | Select-String -SimpleMatch 'continueOnAutoMode' -Context 0,2
+copilot config continueOnAutoMode
+$LASTEXITCODE
+```
+
+Agent のヘルプは表記を確認するだけで、Orca がその定義を選んだ証明ではない。`continueOnAutoMode` が `true` なら対象の利用制限時に自動切替が起こり得る。固定前提では起動しない。`false` はその切替だけの確認。未設定・未対応・照会失敗を混同しない。Linux 版 1.0.129 の隔離試験では未設定は空出力・終了 1、明示した `false` と `true` は各値を表示して終了 0 だった。Windows 版のヘルプに記載がない場合は未確認とする。通常設定の書き換えや意図的な上限到達は不要。
+
 **目的・前提**：単一 Git の既存 Workspace へ正しく配置できるか。Client 単体の登録と正確なセレクターが必要。Bot 設定と新規 Chat で Copilot、公式 Skill、個人票の workerModelId を確認。Worker のタブと起動詳細を開く。
 
 ```powershell
@@ -18,6 +30,12 @@ orca agent models --agent copilot --worktree "$selector" --json
 ```powershell
 # Bot が行う起動の例。既存タスクなら --spec の代わりに --task とその ID
 orca orchestration worker-start --spec 'Read only: report Get-Location, git root, branch and HEAD. No changes.' --worktree "$selector" --agent copilot --model "$workerModelId" --full --json
+```
+
+起動直後に `$LASTEXITCODE` を確認。`--full` では終了コード 0、`ok: true`、`result.state: ready` がそろうまでは作業開始扱いにしない。拒否されても ID と一致するモデル表示が残る場合がある。`failedStage` と `lastError`、既存の作業場所と残った資源を確認する。`starting` や結果不明なら再送せず、今回の応答から特定した Dispatch だけを照会する。`ready` でも実作業の成功とは別に確認する。
+
+```powershell
+if ([string]::IsNullOrWhiteSpace($dispatchId)) { throw 'Dispatch ID 未確認' }
 orca orchestration worker-show --dispatch "$dispatchId" --full --json
 ```
 

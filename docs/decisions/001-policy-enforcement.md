@@ -22,12 +22,37 @@
 
 |対象|確認した範囲|判断|
 |---|---|---|
-|ターミナルの新規 Agent|[公式 Plugin ガイド](https://github.com/stablyai/orca/blob/v1.4.321/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md#L159-L174) と [起動処理](https://github.com/stablyai/orca/blob/v1.4.321/src/main/ipc/pty/spawn/spawn-agent-launch-plugin-hook.ts#L28-L63) では `agent.launch.before` でコマンドを検査し拒否可能。復元・再開時はこの処理を通らない。|新規端末だけの補助候補。エラーや時間切れは既定で通過し得るため `onError: deny` の評価が必要。[フック呼出処理](https://github.com/stablyai/orca/blob/v1.4.321/src/main/plugins/hooks/plugin-hook-dispatch.ts#L48-L61) は対象ハンドラーがないと入力をそのまま返す。|
+|ターミナルの新規 Agent|[公式 Plugin ガイド](https://github.com/stablyai/orca/blob/v1.4.321/src/cli/skills/guides/orca-plugin-authoring/references/host-api.md#L159-L174) と [起動処理](https://github.com/stablyai/orca/blob/v1.4.321/src/main/ipc/pty/spawn/spawn-agent-launch-plugin-hook.ts#L28-L63) では `agent.launch.before` でコマンドを検査し拒否可能。復元・再開時はこの処理を通らない。|新規端末だけの補助候補。エラーや時間切れは既定で通過し得るため `onError: deny` を指定した[模擬イベント](../validation-results.md)では例外・時間切れを拒否できたが、無効化すると実際の端末起動を止められなかった。[フック呼出処理](https://github.com/stablyai/orca/blob/v1.4.321/src/main/plugins/hooks/plugin-hook-dispatch.ts#L48-L61) は対象ハンドラーがないと入力をそのまま返す。|
 |端末への送信・ツール|同ガイドの `agent.prompt.before` は Orca が端末に送る要求用。手入力は対象外。`agent.tool.before` の判定を待つのはこの版では Claude Code。|Copilot のツール拒否や、全 Chat の送信前拒否には使えると仮定しない。Copilot CLI 自身の Hooks とは別の API。|
 |構造化 Chat Worker|[配置](https://github.com/stablyai/orca/blob/v1.4.321/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-placement-topology.ts#L135-L168) と [セッション作成](https://github.com/stablyai/orca/blob/v1.4.321/src/main/runtime/rpc/methods/orchestration/structured-workers/orchestration-structured-worker-session.ts#L133-L185) では明示モデルでモデル選択を置換。未指定ならホストの新規 Chat 用初期値を使う経路がある。[初期値処理](https://github.com/stablyai/orca/blob/v1.4.321/src/shared/native-chat/input/session-options/native-chat-session-option-defaults.ts#L72-L111) は Agent ごとの設定を参照する。|Bot の現在の会話モデルを継承する前提を置かない。Copilot が最終的に何を選ぶか、端末用フックがこの経路を覆うかは未確認。|
 |起動記録|[起動設定の記録](https://github.com/stablyai/orca/blob/v1.4.321/src/main/runtime/rpc/methods/orchestration/worker/start/launch/worker-launch-preferences.ts#L29-L71) は要求値のコピーやセッション初期値を使う。|`effective` が一致しても推論時の実モデルの証明にはならない。|
 
 したがって Plugin 単体による全経路の固定は採用しない。新規端末の拒否だけに価値がある場合も、まず架空環境で通過・拒否・障害時の挙動を一経路ずつ確認する。対象外アプリに影響する共通フックは追加しない。
+
+## Copilot で区別する経路
+
+[Copilot CLI 1.0.129](https://github.com/github/copilot-cli/releases/tag/v1.0.129) の Linux 配布物を通常のホーム・認証・通信から隔離した。以下は同梱ヘルプと Orca 1.4.321 の実装の比較で、Windows の実行結果ではない。
+
+- `copilot help environment` と `copilot help config` によれば `COPILOT_MODEL` と設定の `model` は `--model` や `/model` で変更できる。`continueOnAutoMode` が `true` だと対象の利用制限時に Auto で再試行する。既定は `false` だが、これだけでは別の経路を制限しない。
+- `copilot help agents` は個人用 Agent の `model` に複数候補を許し、`model-policy` も列挙する。フィールドが存在するだけで全 Worker の強制設定とは判断しない。Orca の `--agent copilot` は実行する CLI の選択で、Copilot 自身の `--agent` はカスタム Agent の選択。
+- Orca の[端末用カタログ](https://github.com/stablyai/orca/blob/v1.4.321/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-copilot.ts#L27-L63) は `--model` と `--reasoning-effort` を扱う。一方 [ACP 用のユーザー追加引数処理](https://github.com/stablyai/orca/blob/v1.4.321/src/main/copilot/copilot-acp-user-launch-args.ts#L47-L70) はこの二つを除く。後者は Worker 起動オプション自体を無視するという意味ではない。
+- [補助テキスト生成](https://github.com/stablyai/orca/blob/v1.4.321/src/main/text-generation/agent-generation-request.ts#L192-L197) には、指定モデルが利用不可という特定の応答で[モデルと推論強度を外して再試行](https://github.com/stablyai/orca/blob/v1.4.321/src/main/text-generation/failures/copilot-unavailable-model-retry.ts#L18-L53)する経路がある。会話名・コミット文なども固定対象なら、確認できるまで生成を使わない。これを通常の `worker-start` の挙動と混同しない。
+
+## 次の候補：個人用カスタム Agent のモデル制約
+
+[GitHub のコマンド仕様](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) では、個人用 `~/.copilot/agents/` の定義にモデルを一つだけ記し、必須ポリシーを設定すると、定義外のモデルへの置換を拒否できる。これはその定義を選択した場合の仕様。Orca の Worker と Copilot 内のサブエージェントは別物。自動選択・候補リスト・親からの継承を固定手段にしない。
+
+- 同じ公式資料でも `--model` の説明は `model-policy: required`、定義表は `modelPolicy` と記載。Linux 版 1.0.129 の `copilot help agents` は前者。隔離した `copilot config` で `subagents.agents.owc-probe.modelPolicy` の設定と取得はともに未知のキーとして拒否された。これは設定コマンドの結果であり、Agent ファイル内の可否とは別。両表記を併記したり推測で適用したりしない。
+- Orca の [ACP 引数の許可リスト](https://github.com/stablyai/orca/blob/v1.4.321/src/main/copilot/copilot-acp-user-launch-args.ts#L6-L16) は `--agent` を含む。[新規端末の比較](../validation-results.md) では、Orca の `--agent copilot` だけで Copilot 側に `--agent` は付かなかった。製品単位でその引数が届くか、親や他の製品に影響しないか、新規と再開の双方で定義が選択されるかは未実証。共通設定は変更しない。
+- [Enterprise の model](https://docs.github.com/en/copilot/reference/enterprise-administrators/enterprise-managed-settings#model) は新規会話の既定値。[リポジトリのモデル許可リスト](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference) は代替モデルを要求し、業務ツリーに管理ファイルを置くため不採用。同資料の `continueOnAutoMode` は利用制限時の再試行だけを制御する。
+
+採用条件は、個人領域だけで対象 Worker が該当定義を必ず選び、利用不可・競合・定義欠落時に対象外の推論を開始しないこと。設定画面のロック表示だけでは合格にしない。確証が得られるまで設定ファイルは配布せず、固定必須の運用では起動しない。
+
+### 製品別の引数はどこから来るか
+
+1.4.321 の [起動設定の型](https://github.com/stablyai/orca/blob/v1.4.321/src/shared/agent-launch/choices/tui-agent-launch-defaults.ts#L32-L43) は `GlobalSettings` の一部。[引数の解決](https://github.com/stablyai/orca/blob/v1.4.321/src/shared/agent-launch/choices/agent-launch-profile.ts#L40-L63) は呼び出し側の `userArgs` がなければ `agentDefaultArgs[agent]` を参照する。ここに製品 ID や Workspace ID はない。`projectAgentLaunchProfile` という関数名を製品別設定の根拠にしない。
+
+同版の `worker-start --help` と `agent launch --help` では、実行する Agent とは別に Copilot のカスタム Agent 名や任意の追加引数を渡す専用オプションを確認できなかった。内部の `userArgs` が存在することと CLI で選択できることは別。共通 Arguments の書き換えは他の案件にも影響し得るため採用しない。固定必須の製品は、専用の経路で選択を保証できるまで停止する。
 
 ## 再検討条件
 
