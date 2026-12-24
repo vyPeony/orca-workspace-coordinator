@@ -43,6 +43,39 @@ git -C "$checkout" rev-parse HEAD
 
 同じ端末の会話には後続の結果も混ざる。`worker-read` の末尾を旧案件の結果として転記しない。再割当の前に Coordinator が [タスク票](../templates/workspace/TASK.md) に完了報告を追記し、別途読み返す。書き込めなければ再割当と手動の端末解放を止める。自動解放を待たずに記録する。端末を再利用しても行は上書きしない。
 
+### 個人票に一度だけ記録する（任意）
+
+保存直後に会話が途切れると、同じ報告を二度転記しかねない。Coordinator は配布フォルダの [記録補助](../tools/receipt.mjs) で、対象の票だけを照合・追記できる。別の台帳は作らず、Orca の照会も行わない。本人に再入力を求めない。
+
+1. `$ticket` は照合済みの個人票 `Tasks/active/X.md` の絶対パス。UTF-8 のテンプレートの見出しと割当表を保ち、状態を `active` とする。補助は Run ID と、割当表の同じ行にある Task・Dispatch を確認する。**通知 ID・本文・成否は Coordinator が原報告と照合**し、各条件の受入は成果物と Git で別に判定する。
+2. 以下は架空例。PowerShell 7 で標準入力を UTF-8 にして渡す。8 項目とも前後に空白のない一行の文字列。報告全文や秘密は含めず、実データはシェル履歴に残さない。
+
+```powershell
+$receipt = @{
+  runId = 'run-x'; taskId = 'task-x'; dispatchId = 'dispatch-x'; messageId = 'msg-x'
+  report = 'Worker は両方成功と報告'
+  acceptance = 'Client は合格、Server は既存変更と競合し未検証'
+  evidence = 'Outputs/X.md の Client テストと Server 差分'
+  next = '既存変更の担当を確認。Client は再実行しない'
+}
+$receipt | ConvertTo-Json -Compress | node ./tools/receipt.mjs "$ticket" --append
+if ($LASTEXITCODE -ne 0) { throw '再割当を保留し、票を再確認' }
+```
+
+3. **保存後も再起動後も**、票のパスだけ指定し、状態・完了記録・再開用メモを読む。`completed` も読める。上の例では四つの ID が一致する記録が一つあり、Client は合格、Server は保留で、票は `active` のまま。[復旧手順](recovery.md) で現状と照合し、未完了分だけを特定する。表示は実行許可ではない。
+
+```powershell
+node ./tools/receipt.mjs "$ticket"
+```
+
+同一入力の再送は追記しない。同じ Dispatch または通知 ID で内容が違う場合や、該当行に受入結果がない旧形式では、上書きせず原報告と根拠を確認する。後日の再検証は元の行を残し、再開用メモから追跡できるようにする。補助はメモも状態も変更しない。競合・一部成功は `active` に残す。全条件の受入と読み返しが済んだら Coordinator が票を移す。
+
+保存中はエディターや同期処理から同じ票を編集しない。補助同士は `.receipt.lock` ディレクトリで二重更新を防ぐが、他の書き手までは排除できない。中断時はまず読み返し、残ったロックは書き手の終了と原本を確認するまで解除しない。形式が合わない場合も ID を加工せず、手動で同じ重複・競合確認を行う。
+
+開発時の再ビルドは `tsc --strict --target es2022 --module nodenext --outDir dist src/receipt.mts`、隔離試験は `node --test tests/receipt.test.mjs`。Windows 実機は未確認。
+
+### 票に報告がない場合だけ照会する
+
 票が欠けた場合、まず上記 `worker-show` で Run・Task・Dispatch と場所を確認。**同じ Run のタスク本文と Coordinator 宛の他の報告も閲覧可能な場合だけ**、以下の照会をローカルで行う。対象を単一 Dispatch に限定された依頼では実行しない。`$runId` は個人票と一致した空でない値に限る。
 
 ```powershell
