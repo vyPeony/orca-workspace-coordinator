@@ -1,6 +1,6 @@
 # Windows 再検証：未解決の3場面だけ
 
-[導入](setup.md) 後、業務情報のない隔離環境で実施。Copilot 利用量が発生し得る。Atlas、Client、Server、Common、別製品 Beacon は架空。台帳の api/web は説明用なので、この試験では Client/Server/Common の登録値に差し替える。各 Git repo は初期コミット済みで、検証用の異なるベースがローカルで解決できること。自動セットアップ・起動処理・外部連携は無効。個人領域だけに結果を記録する。①の検索品質と③の単純な再利用は再試験しない。
+[導入](setup.md) 後、業務情報のない隔離環境で実施。Copilot 利用量が発生し得る。Atlas、Client、Server、Common、別製品 Beacon は架空。空欄の台帳に試験用 Client/Server/Common の登録値を記入する。記入例は流用しない。固定必須で事前拒否が未実証なら自律起動は行わない。A・B の起動試験は固定保証を要求しない隔離検証に限り、利用者が利用量と対象を許容した場合だけ実施する。各 Git repo は初期コミット済みで、検証用の異なるベースがローカルで解決できること。自動セットアップ・起動処理・外部連携は無効。個人領域だけに結果を記録する。①の検索品質と③の単純な再利用は再試験しない。
 
 コマンドの `$` 変数は実行前に個人票の値を代入。未設定なら実行禁止。Bot が行う操作の例を人が重ねて実行しない。Orchestration は Bot の Run 内で行い、操作履歴を照合する。各試験は不明なら「未確認」。
 
@@ -9,8 +9,13 @@
 **目的・前提**：単一 Git の既存 Workspace へ正しく配置できるか。Client 単体の登録と正確なセレクターが必要。Bot 設定と新規 Chat で Copilot、公式 Skill、個人票の workerModelId を確認。Worker のタブと起動詳細を開く。
 
 ```powershell
-orca agent models --agent copilot
 orca worktree show --worktree "$selector" --json
+orca agent models --agent copilot --worktree "$selector" --json
+```
+
+各行の直後に `$LASTEXITCODE` と JSON を確認。終了コード 0、`ok: true`、対象・成功結果のモデル ID の一致がそろわない場合はここで止める。エラー内の候補は無効。次の例は確認後だけ使用する。
+
+```powershell
 # Bot が行う起動の例。既存タスクなら --spec の代わりに --task とその ID
 orca orchestration worker-start --spec 'Read only: report Get-Location, git root, branch and HEAD. No changes.' --worktree "$selector" --agent copilot --model "$workerModelId" --full --json
 orca orchestration worker-show --dispatch "$dispatchId" --full --json
