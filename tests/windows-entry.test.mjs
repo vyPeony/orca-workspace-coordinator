@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+
+const launchers = [
+  ['Setup.cmd', String.raw`"%ORCA_NODE_EXE%" "%~dp0tools\init.mjs"`],
+  ['Update.cmd', String.raw`"%ORCA_NODE_EXE%" "%~dp0tools\update.mjs"`],
+  ['Rollback.cmd', String.raw`"%ORCA_NODE_EXE%" "%~dp0tools\update.mjs" --rollback`],
+];
+
+// CMD は実行せず、配布するランチャーの内容だけを検査する。
+const readLauncher = (file) => readFile(new URL(`../${file}`, import.meta.url), 'utf8');
+
+for (const [file, entry] of launchers) {
+  test(`${file}: 裸の node コマンドを使わず、引用済みパスと固定引数で起動する`, async () => {
+    const source = await readLauncher(file);
+    assert.doesNotMatch(source, /^\s*@?\s*(?:call\s+)?"?node(?:\.exe)?"?(?=\s|$)/im);
+    const lines = source.split(/\r?\n/).map((line) => line.trim());
+    assert.deepEqual(lines.filter((line) => /^"%ORCA_NODE_EXE%" .*\.mjs/i.test(line)), [entry]);
+  });
+
+  test(`${file}: CMD の初期化はローカルで行い、Node.js が使えなければ案内して止まる`, async () => {
+    const source = await readLauncher(file);
+    assert.doesNotMatch(source, /[^\x0a\x0d\x20-\x7e]/, 'BOM なしの ASCII が必要');
+    const lines = source.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const nodeIndex = lines.indexOf(entry);
+    const preflight = lines.slice(0, nodeIndex - 1);
+    assert.deepEqual(preflight.slice(0, 7), [
+      '@setlocal EnableExtensions DisableDelayedExpansion',
+      '@set "ERRORLEVEL="',
+      '@set "NoDefaultCurrentDirectoryInExePath=1"',
+      '@set "ORCA_NODE_EXE="',
+      '@for %%N in (node.exe) do @for %%P in ("%%~$PATH:N") do @if not "%%~P"=="" if /i not "%%~fsP"=="%%~fsN" set "ORCA_NODE_EXE=%%~fP"',
+      '@if not defined ORCA_NODE_EXE goto :node_unavailable',
+      '@"%ORCA_NODE_EXE%" --version >nul 2>&1 || goto :node_unavailable',
+    ]);
+    assert.equal(preflight.length, 7);
+    const unavailable = lines.slice(-4);
+    assert.equal(unavailable[0], ':node_unavailable');
+    assert.match(unavailable[1], /^@>&2 echo .*Node\.js.*PATH.*$/);
+    assert.deepEqual(unavailable.slice(2), ['@pause', '@exit /b 1']);
+  });
+
+  test(`${file}: 起動・終了コード取得・pause・終了を同じ解析済みブロックに置く`, async () => {
+    const lines = (await readLauncher(file)).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const nodeIndex = lines.indexOf(entry);
+    const block = lines.slice(nodeIndex - 1, -4);
+    // 更新で起動元のファイルが差し替わっても、終了処理を読み直さない。
+    assert.deepEqual(block.slice(0, 4), [
+      '@(',
+      entry,
+      'call set "ORCA_EXIT_CODE=%%errorlevel%%"',
+      'setlocal EnableDelayedExpansion',
+    ]);
+    assert.match(block[4], /^if not "!ORCA_EXIT_CODE!"=="0" >&2 echo .+$/);
+    assert.deepEqual(block.slice(5), ['pause', 'exit /b !ORCA_EXIT_CODE!', ')']);
+    // CALL の再展開には終了コードだけを渡し、パスは渡さない。
+    assert.deepEqual(lines.filter((line) => /\bcall\s/i.test(line)), ['call set "ORCA_EXIT_CODE=%%errorlevel%%"']);
+
+    // 外部入力、追加コマンド、作業場所や設定の変更を許可しない。
+    const messageLines = lines.filter((line) => line.includes(' echo '));
+    assert.equal(messageLines.length, 2);
+    for (const line of messageLines) assert.match(line, / echo [A-Za-z0-9. !-]+$/);
+  });
+}
