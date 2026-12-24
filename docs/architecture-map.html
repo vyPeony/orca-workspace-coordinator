@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Orca Workspace Coordinator｜構成図</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #020617; color: #f1f5f9; font: 1rem/1.7 system-ui, "Yu Gothic UI", "Meiryo", "Noto Sans CJK JP", sans-serif; }
+    main { max-inline-size: 60rem; margin-inline: auto; padding: clamp(.5rem, 3vw, 2rem); }
+    h1, h2, p { margin: 0; }
+    h1 { margin-block: .35rem; font-size: clamp(1.45rem, 4vw, 2.4rem); line-height: 1.25; overflow-wrap: anywhere; }
+    header p, .card p, footer { color: #cbd5e1; }
+    .eyebrow { font-size: .82rem; font-weight: 700; letter-spacing: .06em; color: #67e8f9; }
+    .eyebrow::before, .card h2::before { content: ""; display: inline-block; inline-size: .55rem; block-size: .55rem; border-radius: 50%; margin-inline-end: .55rem; background: var(--accent, #22d3ee); }
+    figure { max-inline-size: 34rem; margin: 1.25rem auto; padding: .25rem; border: 1px solid #334155; border-radius: 1rem; background: #0b1224; }
+    svg { display: block; inline-size: 100%; block-size: auto; }
+    figcaption { padding: .5rem .7rem .65rem; color: #cbd5e1; font-size: .875rem; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .75rem; }
+    .card { padding: .9rem 1rem; background: #0f172a; border: 1px solid #334155; border-radius: .75rem; }
+    .card h2 { font-size: 1rem; margin-block-end: .35rem; }
+    .card p { font-size: .9rem; }
+    footer { margin-block: 1rem .5rem; text-align: center; font-size: .8rem; }
+    svg text { fill: #f1f5f9; font-size: 15px; }
+    .name { font-weight: 700; }
+    .detail { fill: #cbd5e1; font-size: 14px; }
+    .label { font-size: 14px; font-weight: 700; }
+    .cyan { fill: #67e8f9; }
+    .rose { fill: #fda4af; }
+    .amber { fill: #fcd34d; }
+    .node rect.box { fill: #0f172a; stroke-width: 1.5; }
+    .entry rect.box { fill: #0c2637; stroke: #22d3ee; }
+    .run rect.box { fill: #0b2d29; stroke: #34d399; }
+    .data rect.box { fill: #251c40; stroke: #a78bfa; }
+    .proof rect.box { fill: #311c2d; stroke: #fb7185; }
+    .public rect.box { fill: #282315; stroke: #fbbf24; stroke-dasharray: 6 4; }
+    .flow, .check { fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .flow { stroke: #67e8f9; }
+    .check { stroke: #fda4af; stroke-dasharray: 5 4; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">個人用ツールキット · 構成図</p>
+    <h1>Orca Workspace Coordinator</h1>
+    <p>製品ごとに Bot を一つ。会話履歴がなくても、手元の Markdown と Git から作業を再開する。</p>
+  </header>
+
+  <figure>
+    <svg viewBox="0 0 390 721" width="390" height="721" role="img" aria-labelledby="map-title map-desc">
+      <title id="map-title">製品別 Bot の作業フローと検証</title>
+      <desc id="map-desc">所有者が製品専用の Orca Bot Coordinator に依頼する。Coordinator は非公開の個人用 Markdown 台帳を読み書きし、必要な仕事を公式 Orchestration Skill 経由で Copilot Worker に渡す。Worker は案件別 Task Folder 内の選択済み Client と Server の Git Worktree で作業する。Coordinator は Worker の報告と Git の状態を照合する。公開テンプレートは運用経路の外にあり、必要な内容だけ本人が手動でコピーする。</desc>
+      <defs>
+        <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+          <path d="M40 0H0V40" fill="none" stroke="#334155" stroke-width=".55"/>
+        </pattern>
+        <marker id="flow-arrow" viewBox="0 0 8 8" markerWidth="6" markerHeight="6" refX="7.5" refY="4" orient="auto-start-reverse">
+          <path d="M0 0L8 4 0 8Z" fill="#67e8f9"/>
+        </marker>
+        <marker id="check-arrow" viewBox="0 0 8 8" markerWidth="6" markerHeight="6" refX="7.5" refY="4" orient="auto">
+          <path d="M0 0L8 4 0 8Z" fill="#fda4af"/>
+        </marker>
+      </defs>
+      <rect width="390" height="721" rx="12" fill="url(#grid)"/>
+      <rect x="9" y="12" width="372" height="568" rx="12" fill="#081323" fill-opacity=".72" stroke="#334155"/>
+      <text class="label cyan" x="23" y="37">01　日常運用</text>
+
+      <g aria-hidden="true">
+        <path class="flow" d="M131 91V128" marker-end="url(#flow-arrow)"/>
+        <path class="flow" d="M225 164H238" marker-start="url(#flow-arrow)" marker-end="url(#flow-arrow)"/>
+        <path class="flow" d="M131 198V239" marker-end="url(#flow-arrow)"/>
+        <path class="flow" d="M131 293V334" marker-end="url(#flow-arrow)"/>
+        <path class="flow" d="M131 388V429" marker-end="url(#flow-arrow)"/>
+        <path class="check" d="M29 546H22V181H37" marker-end="url(#check-arrow)"/>
+        <path class="check" d="M195 501V524" marker-end="url(#check-arrow)"/>
+      </g>
+      <g class="node entry" text-anchor="middle">
+        <rect class="box" x="38" y="50" width="186" height="41" rx="6"/>
+        <text class="name" x="131" y="76">所有者（本人）</text>
+      </g>
+      <text class="detail" x="145" y="115">依頼</text>
+      <g class="node entry" text-anchor="middle">
+        <rect class="box" x="38" y="129" width="186" height="69" rx="6"/>
+        <text class="name" x="131" y="157">Orca Bot Coordinator</text>
+        <text class="detail" x="131" y="180">製品専用 · 対象と完了条件</text>
+      </g>
+      <g class="node data" text-anchor="middle">
+        <rect class="box" x="239" y="129" width="136" height="115" rx="6"/>
+        <text class="name" x="307" y="152">個人用台帳</text>
+        <text class="detail" x="307" y="173">非公開 Markdown</text>
+        <text class="detail" x="307" y="194">PROJECT.md</text>
+        <text class="detail" x="307" y="213">REPOSITORIES.md</text>
+        <text class="detail" x="307" y="232">タスク票・判断記録</text>
+      </g>
+      <text class="detail" x="145" y="224">作業を委任</text>
+      <g class="node run" text-anchor="middle">
+        <rect class="box" x="38" y="240" width="186" height="53" rx="6"/>
+        <text class="name" x="131" y="263">Orchestration</text>
+        <text class="detail" x="131" y="283">公式 Skill · 配置と監督</text>
+      </g>
+      <text class="detail" x="145" y="319">対象を指定して起動</text>
+      <g class="node run" text-anchor="middle">
+        <rect class="box" x="38" y="335" width="186" height="53" rx="6"/>
+        <text class="name" x="131" y="358">Copilot Worker</text>
+        <text class="detail" x="131" y="378">実装・テスト・報告</text>
+      </g>
+      <text class="detail" x="145" y="414">選択した作業先</text>
+      <g class="node run" text-anchor="middle">
+        <rect class="box" x="29" y="430" width="332" height="71" rx="6"/>
+        <text class="name" x="195" y="454">Task Folder（案件別）</text>
+        <rect x="40" y="466" width="149" height="25" rx="4" fill="#123e34"/>
+        <rect x="201" y="466" width="149" height="25" rx="4" fill="#123e34"/>
+        <text class="detail" x="114.5" y="483">Client Worktree</text>
+        <text class="detail" x="275.5" y="483">Server Worktree</text>
+      </g>
+      <g class="node proof" text-anchor="middle">
+        <rect class="box" x="29" y="525" width="332" height="42" rx="6"/>
+        <text class="name" x="195" y="551">Git の状態 ＋ Worker 報告</text>
+      </g>
+
+      <g aria-label="凡例">
+        <path class="flow" d="M16 604H38" marker-end="url(#flow-arrow)"/>
+        <text class="detail" x="46" y="609">論理フロー</text>
+        <path class="check" d="M141 604H163" marker-end="url(#check-arrow)"/>
+        <text class="detail" x="171" y="609">Coordinator が照合</text>
+      </g>
+      <g class="node public">
+        <rect class="box" x="9" y="633" width="372" height="75" rx="8"/>
+        <text class="label amber" x="23" y="658">02　公開テンプレート（運用経路の外）</text>
+        <text class="detail" x="23" y="683">必要なひな形だけ本人が手動コピー</text>
+      </g>
+    </svg>
+    <figcaption>Client / Server は架空例。Task Folder は作業場所で、台帳の正本ではない。</figcaption>
+  </figure>
+
+  <section class="cards" aria-label="運用上の境界">
+    <article class="card" style="--accent: #fbbf24">
+      <h2>保管場所を分ける</h2>
+      <p>配布フォルダ・個人領域・業務ソースを入れ子やリンクでつながない。記入はコピー先だけ。業務リポジトリには管理用ファイルを置かない。</p>
+    </article>
+    <article class="card" style="--accent: #a78bfa">
+      <h2>報告だけで完了にしない</h2>
+      <p>Coordinator は報告を各 Worktree の Git ルート、ブランチ、HEAD、差分・テスト結果と照合し、成果物の場所と次の作業を個人用のタスク票に残す。</p>
+    </article>
+    <article class="card" style="--accent: #fb7185">
+      <h2>モデル強制：Windows 実機で未確認</h2>
+      <p>Bot の規則と Skill は行動指示で、アクセス制御ではない。モデル指定・起動後の照合も強制ではない。固定が必須なら、指定外モデルを初回推論前に拒否できると確認するまで、Worker を自律起動・再利用しない。</p>
+    </article>
+  </section>
+  <footer>Orca Workspace Coordinator · オフライン閲覧用</footer>
+</main>
+</body>
+</html>
