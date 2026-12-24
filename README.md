@@ -37,20 +37,17 @@ Set-Location orca-workspace-coordinator
 
 ### 2. Orca と Copilot を確認する
 
+**環境の一括診断**：下記のツールの出所を確認したら、配布フォルダの `Doctor.cmd`（または `node ./tools/doctor.mjs`）で必要な対応だけを確認できます。版と判定は `node ./tools/doctor.mjs --details` で表示します。[診断](docs/setup.md#一括診断) は設定を変更しません。照会に失敗した場合は、再インストールせず Orca Desktop の起動と接続を確認してください。
+
 Orca Desktop を起動し、GitHub Copilot CLI を有効にして本人のアカウントでサインインします。必要な AI 契約は GitHub Copilot のみです。PowerShell で `Get-Command orca,copilot,git,rg` を実行し、意図したツールを参照していることを確認します。
 
-```powershell
-orca skills installed
-orca skills install --skill orchestration --dry-run
-```
-
-この段階では導入先と競合を確認するだけです。導入済みなら再インストールしません。未導入なら [Windows 導入手順](docs/setup.md) に沿って対象を確認し、他の Agent に影響する場合は `orca skills get orchestration --full` で手順を読むだけにします。
+[初期設定チェック](docs/setup.md#初期設定チェック) は、Orca の一覧から `orchestration` と指定した製品 Bot だけを照合します。導入済みの Skill は再導入せず、未検出でも公式ガイドの閲覧に留めます。
 
 ### 3. 製品の台帳を作る
 
 `Setup.cmd` を開き、保存先、製品 ID、Worker のモデル ID、対象リポジトリのパスを入力します。パスは1行に1件です。空行で入力を終え、保存先と対象を確認して `yes` で作成します。
 
-Orca に登録済みのローカル Git ルートなら、手入力を減らすために **`Setup.cmd` の代わりに** `node ./tools/init.mjs --orca` で始めます。プレビューだけなら `--dry-run` を付けます。
+Orca に登録済みのローカル Git ルートなら、手入力を減らすために **`Setup.cmd` の代わりに** `node ./tools/init.mjs --orca` で始めます。モデルも番号で選ぶ場合は `node ./tools/init.mjs --orca --select-model copilot` を使います。プレビューだけなら `--dry-run` を付けます。
 
 [初期化の手順と自動入力の範囲](docs/initialize.md)を確認してください。初期化だけでは Worker は起動しません。Node.js を使わない場合は、非公開の `Projects` の下に製品ごとの空フォルダを作り、次の2枚を同名でコピーします。**記入するのはコピー先だけです。**
 
@@ -61,7 +58,7 @@ Orca に登録済みのローカル Git ルートなら、手入力を減らす�
 
 ### 4. 製品専用の Bot に反映する
 
-Orca で対象の Bot を選び、Agent を GitHub Copilot、`Who can ask` を本人のみに設定します。変更前の設定と既存の `SOUL.md` は非公開フォルダに控えます。
+既存の製品 Bot を優先します。チェックで Agent と一時停止の状態に問題がなければ、再設定は不要です。`Who can ask` が本人のみかは画面で確認し、違う場合は変更せずに止めます。規則の初回反映前に設定と既存の `SOUL.md` を非公開フォルダに控えます。反映済みなら再度貼り付けません。
 
 [Bot 用テンプレート](templates/bot/SOUL.md) と既存の規則を比較し、製品名と個人領域のパスを指定して、必要な段落だけを統合します。新しい会話で「ツールを使わず、対象の製品名と個人領域の場所だけ答えて」と確認し、合っていれば適用した規則の版を `PROJECT.md` に記録します。
 

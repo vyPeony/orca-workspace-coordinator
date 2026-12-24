@@ -8,23 +8,24 @@
 
 Orca デスクトップを起動。Settings → Agents で GitHub Copilot CLI を有効にして本人の契約でサインインする。外部連携・自動化は不要。PowerShell で `Get-Command orca,copilot,git,rg` の出所を確認する。同名の別製品なら実行しない。RTK は任意。以下は業務 repo 外で、一行ずつ。未対応ならその先の変更操作をせず、版差を記録する。
 
+### 一括診断
+
+信頼する配布フォルダで `Doctor.cmd` または `node ./tools/doctor.mjs` を実行する。要対応ならその項目だけ（終了 1）、問題がなければ確認結果を1行（終了 0）表示する。Node.js が見つからないときは `Doctor.cmd` が案内し、他の診断は行わない。
+
+`node ./tools/doctor.mjs --details` では Node.js の実行版、Git・Orca・Copilot の `--version` と `orca skills installed --json` の判定を確認できる。Windows は PATH の `git.exe`、`orca.exe`、`copilot.exe` または `copilot.cmd`、Linux は同名の別製品を避けるため Orca には `orca-ide` を使う。CLI 未検出ならまず PATH を確認する。照会ごとに3秒、標準出力と標準エラーの合計で256 KiB を上限とし、生ログやパスは表示しない。
+
+正常に取得した一覧に `orchestration` がない場合だけ「未導入」とする。照会失敗・形式不明・未確認なら導入せず、接続と版を確認する。[固定版の仕様](research.md) では一覧に Skill の版が含まれないため「版情報なし」と表示する。Orca の版で代用しない。導入済みでも Bot の認識や Copilot の認証までは保証しない。
+
+開発時の再ビルドは `tsc --strict --target es2022 --module nodenext --outDir dist src/doctor.mts`、テストは `node --test tests/doctor.test.mjs`。Windows 実機での診断は未確認。
+
+### 手動で詳細を確認する場合
+
 ```powershell
 orca --version
 copilot --version
-orca skills --help
-orca skills install --help
-orca skills list
-orca skills get orca-cli
-orca skills get orchestration --full
-orca skills installed
-orca skills install --skill orchestration --dry-run
-```
+orca bot list --help
+orca skills installed --help
 
-list は同梱一覧で導入証拠ではない。dry-run の対象、リンク先、競合を確認。全エージェント対象になり得る。Copilot だけに絞る場合は help で認識される対象名を確認して `--agent` を試行・本番の両方に付ける。既存なら再導入不要。プロジェクト内、競合、不明な対象なら中止。`--local` と `--force` は使わない。**表示されたユーザー共通の変更を許容する場合だけ**次の先頭行を実行する。
-
-```powershell
-orca skills install --skill orchestration
-orca skills installed
 orca orchestration worker-start --help
 orca worktree create --help
 orca agent models --agent copilot --json
@@ -32,7 +33,45 @@ orca agent models --agent copilot --json
 
 直後に `$LASTEXITCODE` を確認。作業場所を選んだ後の個別照会には [読み取り専用チェック](model-check.md) も使える。終了コードが 0 で、JSON の `ok` が `true`、対象 Agent と成功結果の ID が一致するときだけ候補にする。`error.data.models` に希望 ID があっても利用可能とは判定しない。形式不明・認証不足なら未確認で止める。
 
-変更前後の差と Copilot 側の Skill の認識を新規会話で確認する。`installed` 非対応なら画面と dry-run 先の既存ファイルを確認し、不明なら `get` の閲覧まで。Skill の共通導入が他の利用環境に影響する場合はインストールせず、`get` の参照に留める。モデルは表示名でなく一覧の利用可能な ID を採用する。実効値は起動後に別途確認。
+### 初期設定チェック
+
+製品を追加するとき、同じ環境で確認済みの Skill は再確認不要。Bot の状態だけを調べてもよい。標準の一覧は複数製品を含み、Skill の発見と Bot の状態は別の照会になる。目視で全件を追わずに済むよう、以下では成功した一覧をメモリ上で絞る。補助ツールは Orca を起動せず、入力や設定を保存しない。
+
+**実行前**：対象 PC のローカル環境で、配布フォルダから PowerShell 7 の該当するブロックだけを実行する。`--json` 非対応、文字化け、起動失敗なら画面確認に切り替える。生の一覧は共有しない。
+
+**Skill**（未確認の環境だけ）：
+
+```powershell
+& {
+  $ErrorActionPreference = 'Stop'
+  $reply = orca skills installed --json
+  if ($LASTEXITCODE -ne 0) { throw 'Skill 照会失敗。未確認' }
+  $reply | node ./tools/check-setup.mjs --skill
+  "判定: $LASTEXITCODE"
+}
+```
+
+`orchestration` が一件なら導入作業は不要。検出は公式版の証明でも、Copilot が読んだ証明でもない。初回のみ新規会話での利用履歴を別に確認する。同名が複数なら出所を照合する。見つからない場合も `orca skills get orchestration --full` で手順を読むだけ。`skills list` は同梱一覧。共通領域やリンクは変更しない。
+
+**製品 Bot**：`bot list` はペア済み PC にも問い合わせ得る。対象外の一覧取得が許されない場合は実行せず、Bots 画面で対象だけを確認する。既知の Bot ID を使用する。製品 ID や表示名で代用しない。ID が不明なら、列挙可能な環境に限り `orca bot list --json` と画面で対応を照合し、本人用の控えに ID を残す。
+
+```powershell
+& {
+  $ErrorActionPreference = 'Stop'
+  $botId = Read-Host '製品 Bot の正確な ID'
+  if ([string]::IsNullOrWhiteSpace($botId)) { throw 'ID 未確認' }
+  $reply = orca bot list --json
+  if ($LASTEXITCODE -ne 0) { throw 'Bot 照会失敗。未確認' }
+  $reply | node ./tools/check-setup.mjs --bot "$botId"
+  "判定: $LASTEXITCODE"
+}
+```
+
+- `0`：Skill 一件を検出、または指定 ID が一意で現在の PC の Copilot Bot が一時停止していない。Bot の場合は追加案内なし。製品との対応や実行権限までは判定しない。
+- `1`：表示された項目だけを確認する。別 PC・重複・該当なしは未作成の証拠ではない。作り直さない。
+- `2`・その他の異常：未確認。到達不能な PC を含む Bot 一覧や未対応形式なら、設定を変えずに止める。
+
+仕様の根拠は Orca 固定版の [Bot 一覧](https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/cli/bots/bot.ts#L194-L205) と [Skill 発見結果](https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/cli/skills/skill-sharing.ts#L148-L156)。Windows 実機では未確認。開発時の再ビルドは `tsc --strict --target es2022 --module nodenext --outDir dist src/setup-check.mts`、架空例の検査は `node --test tests/setup-check.test.mjs`。
 
 ## 3. 個人領域を作る
 
@@ -48,7 +87,7 @@ orca agent models --agent copilot --json
 
 ## 4. Bot に反映
 
-Orca の Bots で製品専用 Bot を作成または選択し、設定で Copilot を指定。選べない場合は版と認証を確認し、他社エージェントで代用しない。Who can ask は本人のみ。自動巡回を使わない。権限は [安全運用](security.md) を読んで本人が選ぶ。
+Orca の Bots で既存の製品専用 Bot を選ぶ。初回で未作成と本人が確認できた場合のみ、別途新規作成する。Agent は Copilot。他社エージェントで代用しない。Who can ask は本人のみ、自動巡回なしを画面で照合する。異なる場合は変更せずに止める。[安全運用](security.md) も参照。以下は規則が未反映のときだけ。
 
 対象 Bot のフォルダを Orca 側で確認し、既存 SOUL.md を外部の非公開バックアップへ退避コピー。`templates\bot\SOUL.md` の内容を比較し、製品名と絶対パスを置換して必要な段落だけ既存ファイルに追記・統合する。Worker 起動引数の山括弧は変数の説明で、固定値にしない。新規 Chat で「この製品名と個人領域の場所だけ答えて。ツールは使わないで」と照合し、[再検証](validation.md) へ。
 
