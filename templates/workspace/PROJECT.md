@@ -1,18 +1,23 @@
 # プロジェクト台帳
 
-配布元の `PROJECT.md`、`REPOSITORIES.md`、`ARCHITECTURE.md` を、配布物と業務ソースの外にある個人領域の `Projects/Atlas/` 直下へ同名でコピーする。配布物、個人領域、業務ソースは互いに入れ子にしない。以下はすべて架空例。コピー先だけで値を書き換え、実データを配布元に戻さない。
+初回は `PROJECT.md` と `REPOSITORIES.md` だけを、個人領域の製品別ディレクトリに同名でコピーする。配布物、個人領域、業務ソースは互いに入れ子にせず、リンク経由でも重ならない場所を選ぶ。コピー先だけに確認した値を記入し、実データを配布元に戻さない。未取得・未照合の値は `未確認` のままにする。
 
-| 項目 | 記入例 |
+| 項目 | 記入欄 |
 | --- | --- |
-| `projectId` | `atlas` |
-| 個人領域ルート（絶対パス） | `D:\ExamplePersonal` |
-| プロジェクト領域（絶対パス） | `D:\ExamplePersonal\Projects\Atlas` |
-| `workerModelId`（Worker 起動時の要求値） | `example-model-id`（架空。コピー先では環境で確認した ID に置き換える） |
-| 対象 | `atlas-api`、`atlas-web` のステータス表示。タスクごとに対象 repo と Workspace を明示する |
-| 対象外 | 他プロジェクト、認証基盤、共有インフラの変更 |
+| `projectId` | |
+| 個人領域ルート（絶対パス） | |
+| プロジェクト領域（絶対パス） | |
+| `workerModelId`（Worker 起動時の要求モデル ID の正本） | 未確認 |
+| モデルの固定が必須か（必須／不要） | 未確認 |
+| 対象 | |
+| 対象外 | |
+| OWC 配布物の取得版 | 未確認 |
+| Bot に適用した規則版（SOUL） | 未確認 |
+| 適用した規則への手動差分の有無 | 未確認 |
 
-- repo・Workspace の対応は [リポジトリ台帳](REPOSITORIES.md)、構成と原資料の所在は [構成メモ](ARCHITECTURE.md) を参照する。
-- `Tasks/active/`、`Tasks/completed/`、`Tasks/archived/` に状態別のタスク票を置く。必要時に `TASK.md` を通常は `Tasks/active/TASK-001-status-banner.md` のように別名でコピーし、状態に合わせて移す。作業の正本はこのタスク票であり、Task Folder や Bot の会話ではない。
-- 必要時に `DECISION.md` を `Decisions/DECISION-001-status-source.md` のように別名でコピーする。`Knowledge/`、`References/`、`Outputs/` は必要なときだけ作る。
-- Worker 起動時は `workerModelId` を明示し、実効値を確認してタスク票に記録する。既定値の継承は前提にしない。実効値が不明または要求値と違う場合は未解決事項として残す。
+- repo・Workspace の対応は [リポジトリ台帳](REPOSITORIES.md) を参照する。構成が複雑で境界や原資料の所在を整理する必要があるときだけ `ARCHITECTURE.md` を追加する。
+- 案件の発生時に `TASK.md` を `Tasks/active/` に別名でコピーし、状態に合わせて `Tasks/completed/`、`Tasks/archived/` に移す。作業の正本はタスク票であり、Task Folder や Bot の会話ではない。
+- 重要な判断が生じたときに `DECISION.md` を `Decisions/` に別名でコピーする。`Knowledge/`、`References/`、`Outputs/` は必要なときだけ作る。
+- 要求モデルの正本はこの台帳の `workerModelId` のみ。タスク票の起動記録は当時の要求値と観測した実効値の履歴であり、起動設定の代わりにしない。空欄・例示値・未確認のまま起動または再利用せず、別モデルで補わない。
+- 取得版と適用した規則版は別に管理する。配布物の取得・交換だけで適用した規則版を更新しない。対象 Bot に反映して確認したときに規則版を、適用した規則との差分を確認したときに手動差分の有無を更新する。
 - 公開側には実名、個人パス、業務情報、社内リンク、鍵、実設定、会話、メモリ、履歴、生ログを載せない。秘密値は個人用台帳にも転記しない。
