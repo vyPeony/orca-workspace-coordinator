@@ -1,0 +1,78 @@
+# Orca でできることと配布版の差
+
+2026-12-24 調査。公開ガイドは更新される。取得時点の GitHub Latest は v1.4.321（12月23日 UTC）、比較した main は `61f93128e4b23fe8e9a1917c471de907563ab893`。タグの CLI 定義と開発中の実装を比較したもので、Windows 配布物での動作試験ではない。[1][6][10]
+
+## Skill と Copilot
+
+導入先と dry-run の公式説明は Skills ガイドを参照。[33]
+
+`skills list` は同梱ガイド、`skills installed` は導入済みの発見結果。`get` で手順を読むだけでもよい。install は既定でユーザー共通領域にコピーし、検出したエージェントにリンクする。orchestration は分割・配置・監督・結果回収を教える手引きであり、CLI にない引数や権限を追加しない。Bot が読み込んだかは別に観察する。[4][16][17]
+
+Bot の一般ガイドだけで Copilot 非対応とは決められない。要望 #50447 と Bot 対応 PR #45259 を区別する。[2][22][23]
+
+Worker 起動設定、チャットの Assisted permissions、保存済み Arguments の一部転送は別々の変更で、マージだけでは手元の版の反映を保証しない。[24][25][26]
+
+`agent models --agent copilot` で利用先の ID を確認する。起動ごとに `--model`、対応レベルを確認した場合のみ `--effort` を併用。`--terminal` とは併用不可。`--full --json` の要求と実効は Orca の起動記録で、プロバイダー内部の実行証明ではない。未知 ID の拒否・代替を一律には保証できない。未掲載・不一致・実効不明なら停止する。[5][14][32]
+
+## 起動場所と Task Folder
+
+`worker-start` の `current` は Coordinator の作業場所。任意の未登録ディレクトリを指定する `--cwd` や汎用 `--workspace-id` は確認できない。既存なら Orca が返した正確な `--worktree` セレクターを使い、`--repo` や作成用引数は付けない。`address.worktree` がある場合は環境と対で保存し、自作しない。[14][21]
+
+Multi-Repo は共通ルートで起動するのが仕様。親で始まっただけでは障害と断定できない。単一 repo の場合と区別し、各子の Git ルートまで照合する。Project Settings → Repositories & folders の Remote / Base branch、または New workspace → Repos で個別指定できる。CLI の単一 `--base-branch` をメンバー別指定には使わない。[9][12]
+
+**版差あり。** v1.4.321 の `worktree create` 定義に `--project` はあるが `--member` はない。調査した main では `--project` または `--project-host-setup` と繰り返し指定可能。`worker-start` 自体の引数ではない。省略して全件作成する代替は禁止。[11][12][14]
+
+実装はローカルの Git メンバーだけを選別。明示的な `id:` を優先し、曖昧名は拒否。Git ルート型ではアンカー必須。通常フォルダ型では親の通常ファイルもリンクされ得る。Windows ではファイルリンクの権限エラー時にハードリンクを試す実装がある。元ファイルを変更し得るので共有物は編集しない。別ボリューム・権限・リンク先を確認する。[9][13][29]
+
+## 一覧取得を減らす限界
+
+|操作|境界|
+|---|---|
+|`repo show --repo id:…`|`repo.list` ではなく対象を付けた `repo.show` RPC。[19][31]|
+|`worktree show --worktree …` / `worktree list --repo id:…`|CLI から RPC に条件を渡す。後者は通常の folder workspace を網羅しない。[18][21][30]|
+|`bot work list --bot …`|Bot 単位。製品単位のアクセス制御ではない。[20]|
+|`repo list` / `worktree ps`|前者に repo 条件、後者に project/repo 条件なし。期間・件数は境界にならない。取得後の Where-Object も全件取得後の処理。[18][19]|
+
+限定 RPC もサーバー内部で他メタデータを読まない保証ではない。特に `--member` 解決は `project.list` と条件次第で repo 一覧を使う。選択範囲と列挙範囲は異なる。[13]
+
+Bot の内部指示には一覧三種の確認と既存 Dispatch への継続がある。SOUL への委任例外はあるが、一覧指示を必ず上書きできる根拠はない。製品別 Bot と台帳は誤選択の軽減策。分離必須なら他製品を登録しない別の実行環境と OS 権限で隔離する。[3][15]
+
+RTK には Copilot フックの承認要求と Windows での適用に関する別々の報告がある。今回の原因とは確定しない。再発時にのみ切り分ける。[7][27][28]
+
+Copilot の利用可否は契約・組織ポリシーも確認する。[8]
+
+## Sources
+
+[1] https://orca.dev/docs
+[2] https://orca.dev/docs/bots
+[3] https://orca.dev/docs/bots/security
+[4] https://orca.dev/docs/cli/reference
+[5] https://orca.dev/docs/cli/orchestration
+[6] https://github.com/stablyai/orca
+[7] https://github.com/rtk-ai/rtk
+[8] https://docs.github.com/en/copilot
+[9] https://orca.dev/docs/model/multi-repo-projects
+[10] https://github.com/stablyai/orca/releases/tag/v1.4.321
+[11] https://github.com/stablyai/orca/blob/v1.4.321/src/cli/specs/worktree-create.ts
+[12] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/cli/specs/worktree-create.ts
+[13] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/cli/workspaces/worktree-project-members.ts
+[14] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/cli/specs/orchestration-worker-specs.ts
+[15] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/main/bots/bot-preamble.ts
+[16] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/cli/specs/skills.ts
+[17] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/skills/orchestration/SKILL.md
+[18] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/cli/specs/core.ts
+[19] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/cli/specs/repo.ts
+[20] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/cli/specs/bot.ts
+[21] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/cli/skills/guides/orca-cli/references/worktrees.md
+[22] https://github.com/stablyai/orca/issues/50447
+[23] https://github.com/stablyai/orca/pull/45259
+[24] https://github.com/stablyai/orca/pull/55860
+[25] https://github.com/stablyai/orca/pull/56242
+[26] https://github.com/stablyai/orca/pull/56310
+[27] https://github.com/rtk-ai/rtk/issues/3037
+[28] https://github.com/rtk-ai/rtk/issues/2424
+[29] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/main/runtime/workspaces/task-folder/task-folder-symlink.ts
+[30] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/cli/workspaces/worktree.ts
+[31] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/cli/projects/repo.ts
+[32] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/cli/specs/agent-launch.ts
+[33] https://orca.dev/docs/cli/skills
