@@ -1,0 +1,55 @@
+# モデル一覧の読み取り専用チェック
+
+**判定するのは「渡した単一 Agent の照会結果に、その ID が載っているか」だけ。** `LISTED` は起動許可でも、使えるモデルの固定でもない。Worker、認証、設定を操作しない。手動確認だけならこの補助ツールは不要。
+
+## Windows での使い方
+
+配布元の `tools` と `dist` が隣り合う場所で PowerShell を開く。`Get-Command orca,node` の出所を確認し、対象の Workspace と環境を別途照合しておく。既に対象の台帳に記入した ID が必要。通常のシェルで一行ずつ操作する。次は Windows 用の確認候補で、Ubuntu での検証を Windows の成功扱いにはしていない。
+
+```powershell
+$selector = Read-Host '確認済みの Worktree セレクター'
+$modelId = Read-Host '台帳の workerModelId'
+if ([string]::IsNullOrWhiteSpace($selector) -or [string]::IsNullOrWhiteSpace($modelId)) { throw '未設定' }
+$reply = orca agent models --agent copilot --worktree "$selector" --json
+$orcaExit = $LASTEXITCODE
+if ($orcaExit -ne 0) { throw 'モデル照会失敗。候補が表示されても中止' }
+$reply | node ./tools/check-model.mjs copilot "$modelId" "$orcaExit"
+if ($LASTEXITCODE -ne 0) { throw '掲載を確認できません' }
+```
+
+Windows PowerShell の文字コードや標準エラーの混入で JSON が崩れた場合は未確認。別のモデルで続けない。外部への転記やファイルへのログ保存は不要。Node が起動できない、出力が空、`LISTED` 以外の場合も止める。
+
+## Ubuntu での例
+
+対象環境だけで、変数 `selector` と `modelId` を確認済みの値に設定する。以下はサブシェル内で実行する。
+
+```bash
+(
+  : "${selector:?未設定}" "${modelId:?未設定}"
+  reply=$(orca-ide agent models --agent codex --worktree "$selector" --json)
+  rc=$?
+  printf '%s' "$reply" | node ./tools/check-model.mjs codex "$modelId" "$rc"
+)
+```
+
+## 結果の解釈
+
+|表示|次の操作|
+|---|---|
+|`LISTED`|対象 ID の掲載を確認。起動は別判断。|
+|`ORCA_EXIT_NONZERO` / `ORCA_NOT_OK` / `ORCA_ERROR`|Orca 側で認証、Agent の導入、Workspace を確認。エラー内の候補を使わない。|
+|`AGGREGATE_RESULT`|対象の `--agent` を必ず付けて照会し直す。|
+|`INVALID_ARGS` / `EMPTY_INPUT` / `INVALID_JSON`|台帳、終了コード、標準入力の受け渡しを確認。|
+|その他の非成功|手元の版と出力形式を確認する。掲載なし、形式不明、取得中を成功に読み替えない。|
+
+## 開発者向けの再検査
+
+利用者はビルド不要。検査単体 ZIP はルートの README.md が本書。展開先で `node --test tests/catalog.test.mjs` を実行できる。単体テストの成功例は架空の入力で、認証済みの照会に成功した証拠ではない。標準入力には信頼するローカル CLI の有限の JSON だけを渡す。取得時刻の検査や Workspace の検証はこのツールの範囲外。
+
+開発側で `src/catalog.mts` を変更したら、`tsc --strict --target es2022 --module nodenext --outDir dist src/catalog.mts` を実行して配布用の `dist/catalog.mjs` を更新する。確認環境は Node.js 26.12.1、TypeScript 6.0.3。最小対応版は未確定。
+
+## なぜ一括照会を使わないか
+
+[対象版の CLI 実装](https://github.com/stablyai/orca/blob/v1.4.321/src/cli/agents/agent-models.ts#L235-L295) では、一括結果の一部にエラーが入っても全体の呼び出しが成功し得る。単体照会の失敗でも `error.data.models` に ID が入る場合がある。文字列検索や終了コード単独では不十分。入力は `--agent` を指定した単体結果だけとし、元の終了コードを必ず保持する。
+
+[一覧の型](https://github.com/stablyai/orca/blob/v1.4.321/src/shared/agent-session/agent-session-model-catalog-wire.ts#L13-L45) では取得時刻 `fetchedAt` と作業場所による差異を区別する。**照会の成功は情報の新しさを保証しない。** 取得時刻、対象ホスト、作業場所、本人の契約・権限は別に確認する。ツールは入力元を証明できず、保存済み応答の再利用、改変や誤った終了コードの手入力も防げない。確かめられない場合は自律起動を許可しない。

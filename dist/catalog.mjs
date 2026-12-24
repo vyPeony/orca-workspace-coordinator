@@ -1,0 +1,54 @@
+const placeholders = /^(?:example-model-id|model-id|placeholder|todo|tbd|unknown|n\/a|未確認|未設定|<[^<>]*>)$/iu;
+function isTrimmedString(value) {
+    return typeof value === 'string' && value.length > 0 && value === value.trim();
+}
+function isRecord(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function hasErrors(value) {
+    const { error, errors } = value;
+    return (error !== undefined && error !== null) ||
+        (errors !== undefined && errors !== null && !(Array.isArray(errors) && errors.length === 0));
+}
+// A listing match is evidence of presence only, not launch authorization.
+export function evaluateCatalog(exitCode, agent, model, envelope) {
+    if (!Number.isSafeInteger(exitCode) || (agent !== 'copilot' && agent !== 'codex') ||
+        !isTrimmedString(model) || placeholders.test(model))
+        return 'INVALID_ARGS';
+    if (exitCode !== 0)
+        return 'ORCA_EXIT_NONZERO';
+    if (!isRecord(envelope))
+        return 'INVALID_ENVELOPE';
+    if (envelope.ok !== true)
+        return 'ORCA_NOT_OK';
+    if (hasErrors(envelope))
+        return 'ORCA_ERROR';
+    const { result } = envelope;
+    if (Array.isArray(result))
+        return 'AGGREGATE_RESULT';
+    if (!isRecord(result))
+        return 'INVALID_RESULT';
+    if (hasErrors(result))
+        return 'ORCA_ERROR';
+    if (result.agent !== agent)
+        return 'AGENT_MISMATCH';
+    if (result.origin !== 'probe' && result.origin !== 'live-session')
+        return 'INVALID_ORIGIN';
+    if (result.unavailable !== undefined && result.unavailable !== false)
+        return 'UNAVAILABLE';
+    if (result.listingInProgress !== undefined && result.listingInProgress !== false)
+        return 'LISTING_IN_PROGRESS';
+    if (result.waitExpired !== undefined && result.waitExpired !== false)
+        return 'WAIT_EXPIRED';
+    if (!Array.isArray(result.models) || result.models.length === 0)
+        return 'INVALID_MODELS';
+    const ids = new Set();
+    for (const row of result.models) {
+        if (!isRecord(row) || !isTrimmedString(row.id) || !Array.isArray(row.efforts))
+            return 'INVALID_MODELS';
+        if (ids.has(row.id))
+            return 'DUPLICATE_MODEL_ID';
+        ids.add(row.id);
+    }
+    return ids.has(model) ? 'LISTED' : 'NOT_LISTED';
+}
