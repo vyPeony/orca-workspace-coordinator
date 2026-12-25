@@ -338,33 +338,47 @@ function orcaJson({ path, identity }, args) {
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(output));
 }
 
+function sameOrcaPath(expected, actual) {
+  const driveAbsolute = /^[a-z]:[\\/]/i;
+  return expected === actual || (process.platform === 'win32' &&
+    driveAbsolute.test(expected) && driveAbsolute.test(actual) &&
+    expected.replaceAll('\\', '/') === actual.replaceAll('\\', '/'));
+}
+
 function checkOrcaRepositories(repositories, executable, revalidate = false) {
   const repoIds = new Set();
   const selectors = new Set();
-  for (const repository of repositories) {
-    try {
-      const envelope = orcaJson(executable, ['worktree', 'show', '--worktree', `path:${repository.path}`, '--json']);
-      const result = envelope?.result;
-      const worktree = result?.worktree;
-      const address = worktree?.address;
-      const repoId = worktree?.repoId;
-      const selector = address?.worktree;
-      if (envelope?.ok !== true || envelope.error != null || result?.error != null || worktree?.error != null ||
-          address?.error != null || worktree?.path !== repository.path || worktree.isArchived !== false || worktree.isBare !== false ||
-          address?.environment !== 'local' || typeof repoId !== 'string' || !isSafeCell(repoId) ||
-          !/^[a-z0-9][a-z0-9._:@+-]{0,255}$/i.test(repoId) || typeof selector !== 'string' || !isSafeCell(selector) ||
-          !/^identity:wt2:local:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*$/.test(selector) ||
-          repoIds.has(repoId) || selectors.has(selector) ||
-          (revalidate && (repository.repoId !== repoId || repository.selector !== selector))) throw new Error();
-      repoIds.add(repoId);
-      selectors.add(selector);
-      if (!revalidate) Object.assign(repository, { repoId, selector });
-    } catch {
-      if (revalidate) {
-        throw new Error('確認中に Orca の照会先または登録情報が変わったか、再確認できなかったため中止しました。初期化を再実行し、プレビューを確認してください。');
-      }
-      throw new Error(`Orca で指定のローカル Git ルートを照合できませんでした: ${repository.path}。登録先を確認するか、--orca を外して再実行してください。`);
+  const fail = (reason) => {
+    if (revalidate) {
+      throw new Error(`確認中に Orca の照会先または登録情報が変わったか、再確認できなかったため中止しました（${reason}）。初期化を再実行し、プレビューを確認してください。`);
     }
+    throw new Error(`Orca で指定のローカル Git ルートを照合できませんでした（${reason}）。登録先を確認するか、--orca を外して再実行してください。`);
+  };
+  for (const repository of repositories) {
+    let envelope;
+    try {
+      envelope = orcaJson(executable, ['worktree', 'show', '--worktree', `path:${repository.path}`, '--json']);
+    } catch {
+      fail('照会・解析失敗');
+    }
+    const result = envelope?.result;
+    const worktree = result?.worktree;
+    const address = worktree?.address;
+    const repoId = worktree?.repoId;
+    const selector = address?.worktree;
+    if (envelope?.ok !== true || envelope.error != null || result?.error != null || worktree?.error != null ||
+        address?.error != null || typeof worktree?.path !== 'string') fail('応答不正');
+    if (!sameOrcaPath(repository.path, worktree.path)) fail('パス不一致');
+    if (worktree.isArchived !== false || worktree.isBare !== false) fail('状態不一致');
+    if (address?.environment !== 'local') fail('環境不一致');
+    if (typeof repoId !== 'string' || !isSafeCell(repoId) || !/^[a-z0-9][a-z0-9._:@+-]{0,255}$/i.test(repoId) ||
+        typeof selector !== 'string' || !isSafeCell(selector) ||
+        !/^identity:wt2:local:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*$/.test(selector)) fail('識別子不正');
+    if (repoIds.has(repoId) || selectors.has(selector)) fail('識別子重複');
+    if (revalidate && (repository.repoId !== repoId || repository.selector !== selector)) fail('登録情報変更');
+    repoIds.add(repoId);
+    selectors.add(selector);
+    if (!revalidate) Object.assign(repository, { repoId, selector });
   }
 }
 

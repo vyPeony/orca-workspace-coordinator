@@ -345,7 +345,7 @@ test('--menu の診断は Git 未導入でも既存 doctor の結果とオフラ
 test('--menu の番号 4 はモデル手入力後に指定した Git ルートだけを照合し、yes で保存する', { skip: !orcaPlatform }, (t) => {
   const f = fixture(t);
   const fake = orcaFixture(f);
-  const worktree = orcaWorktree(f.repo);
+  const worktree = orcaWorktree(process.platform === 'win32' ? f.repo.replaceAll('\\', '/') : f.repo);
   const show = ['worktree', 'show', '--worktree', `path:${f.repo}`, '--json'];
   const env = { ...fake.env, OWC_TEST_RESPONSES: JSON.stringify({
     [show[3]]: JSON.stringify({ ok: true, result: { worktree } }),
@@ -556,27 +556,74 @@ test('--orca は指定パスだけを照会し、repo ID と正確なセレク�
   assert.deepEqual(calls(), [show, show, show, show]);
 });
 
+test('Windows の Orca 照合はローカルドライブ絶対パスの区切り文字の差だけを許す', { skip: !orcaPlatform }, (t) => {
+  const f = fixture(t);
+  const fake = orcaFixture(f);
+  const cli = join(zipCopy(f.root), 'tools', 'init.mjs');
+  const executable = join(fake.bin, process.platform === 'win32' ? 'orca.exe' : 'orca-ide');
+  // Windows の Git やファイルシステムを模倣せず、使い捨ての ZIP コピーで --help の直後に実処理を呼ぶ。
+  writeFileSync(cli, `${readFileSync(cli, 'utf8')}
+    const executable = realpath(${JSON.stringify(executable)});
+    Object.defineProperty(process, 'platform', { value: process.env.OWC_TEST_PLATFORM });
+    try {
+      const repository = { path: process.env.OWC_TEST_PATH };
+      const orca = { path: executable, identity: orcaExecutableIdentity(executable) };
+      checkOrcaRepositories([repository], orca);
+      checkOrcaRepositories([repository], orca, true);
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+  `);
+  const repo = String.raw`C:\Atlas\Client`;
+  const exercise = (path, reported, platform = 'win32') => run(f, { cli, args: ['--help'], env: {
+    ...fake.env, OWC_TEST_PLATFORM: platform, OWC_TEST_PATH: path,
+    OWC_TEST_RESPONSE: JSON.stringify({ ok: true, result: { worktree: orcaWorktree(reported) } }),
+  } });
+  for (const reported of ['C:/Atlas/Client', String.raw`C:/Atlas\Client`]) {
+    const result = exercise(repo, reported);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+  }
+  for (const [path, reported, platform] of [
+    ...['D:/Atlas/Client', 'c:/Atlas/Client', 'C:/atlas/Client', 'C:/Atlas/Server', 'C:/Atlas//Client',
+      'C:/Atlas/./Client', 'C:/Atlas/Other/../Client', 'C:/Atlas/Client/', 'C:/Atlas/Client ',
+      'C:Atlas/Client', '//?/C:/Atlas/Client', null].map((reported) => [repo, reported]),
+    [String.raw`\\host\share\Client`, '//host/share/Client'],
+    [String.raw`\Atlas\Client`, '/Atlas/Client'],
+    [String.raw`C:Atlas\Client`, 'C:Atlas/Client'],
+    [repo, 'C:/Atlas/Client', 'linux'],
+    [String.raw`/atlas/client\literal`, '/atlas/client/literal', 'linux'],
+  ]) {
+    const result = exercise(path, reported, platform);
+    assert.equal(result.status, 1, JSON.stringify({ path, reported, platform }));
+    assert.match(result.stderr, /ローカル Git ルートを照合できません/);
+  }
+});
+
 test('--orca は不一致や不正な応答で止まり、生出力を表示しない', { skip: !orcaPlatform }, (t) => {
   const f = fixture(t);
   const fake = orcaFixture(f);
   const valid = orcaWorktree(f.repo);
   const response = (worktree) => JSON.stringify({ ok: true, result: { worktree } });
-  for (const bad of [
-    { OWC_TEST_RESPONSE: '非公開の生出力' },
-    { OWC_TEST_EXIT: '1', OWC_TEST_RESPONSE: response(valid) },
-    { OWC_TEST_FLOOD: '1' },
-    { OWC_TEST_HANG: '1' },
-    { OWC_TEST_RESPONSE: JSON.stringify({ ok: false, result: { worktree: valid } }) },
-    { OWC_TEST_RESPONSE: JSON.stringify({ ok: true, error: '非公開の生出力', result: { worktree: valid } }) },
+  for (const [reason, bad] of [
+    ['照会・解析失敗', { OWC_TEST_RESPONSE: '非公開の生出力' }],
+    ['照会・解析失敗', { OWC_TEST_EXIT: '1', OWC_TEST_RESPONSE: response(valid) }],
+    ['照会・解析失敗', { OWC_TEST_FLOOD: '1' }],
+    ['照会・解析失敗', { OWC_TEST_HANG: '1' }],
+    ['応答不正', { OWC_TEST_RESPONSE: JSON.stringify({ ok: false, result: { worktree: valid } }) }],
+    ['応答不正', { OWC_TEST_RESPONSE: JSON.stringify({ ok: true, error: '非公開の生出力', result: { worktree: valid } }) }],
     ...[
-      { path: join(f.repo, 'elsewhere') }, { repoId: '' }, { repoId: 'unsafe|field' }, { isArchived: true }, { isBare: true },
-      { address: { ...valid.address, environment: 'remote' } }, { address: { ...valid.address, worktree: 'path:example' } },
-      { address: { ...valid.address, worktree: 'identity:wt2:local:' } }, { address: { ...valid.address, worktree: 'identity:wt2:local:...' } },
-    ].map((override) => ({ OWC_TEST_RESPONSE: response({ ...valid, ...override }) })),
+      ['パス不一致', { path: join(f.repo, 'elsewhere') }], ['識別子不正', { repoId: '' }], ['識別子不正', { repoId: 'unsafe|field' }],
+      ['状態不一致', { isArchived: true }], ['状態不一致', { isBare: true }],
+      ['環境不一致', { address: { ...valid.address, environment: 'remote' } }],
+      ...['path:example', 'identity:wt2:local:', 'identity:wt2:local:...'].map((worktree) =>
+        ['識別子不正', { address: { ...valid.address, worktree } }]),
+    ].map(([reason, override]) => [reason, { OWC_TEST_RESPONSE: response({ ...valid, ...override }) }]),
   ]) {
     const result = run(f, { env: { ...fake.env, ...bad }, args: ['--orca'] });
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /--orca を外して/);
+    assert.equal(result.stderr.trim(), `初期化できません: Orca で指定のローカル Git ルートを照合できませんでした（${reason}）。登録先を確認するか、--orca を外して再実行してください。`);
     assert.doesNotMatch(result.stderr + result.stdout, /非公開の生出力|プレビュー|yes と入力/);
     assert.deepEqual(readdirSync(f.privateRoot), []);
   }
@@ -601,6 +648,7 @@ test('--orca は別々のパスでも repo ID またはセレクターの重複�
       env: { ...fake.env, OWC_TEST_RESPONSES: JSON.stringify(responses) },
     });
     assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /（識別子重複）/);
     assert.match(result.stderr, /--orca を外して/);
     assert.doesNotMatch(result.stdout, /プレビュー|yes と入力/);
   }
@@ -908,6 +956,9 @@ test('確認後の Orca 応答が変化・失敗したら保存せず、生の�
         writeFileSync(responseFile, field === 'invalid' ? '架空の応答エラー' : response({ ...valid, ...changes[field] }));
       }, { args: ['--orca'], env: { ...fake.env, OWC_TEST_RESPONSE_FILE: responseFile } });
       assert.match(errors, orcaChanged);
+      const reason = { repoId: '登録情報変更', selector: '登録情報変更', path: 'パス不一致', environment: '環境不一致',
+        archived: '状態不一致', invalid: '照会・解析失敗' }[field];
+      assert.match(errors, new RegExp(`（${reason}）`));
       assert.doesNotMatch(errors, /非公開の生出力|架空の応答エラー|replacement-repo|cmVwbGFjZWQ/);
       assert.deepEqual(readFileSync(fake.calls, 'utf8').trim().split('\n').map(JSON.parse),
         Array.from({ length: 2 }, () => ['worktree', 'show', '--worktree', `path:${f.repo}`, '--json']));
