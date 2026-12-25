@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,7 +22,7 @@ function sandbox(t) {
   const env = { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp };
   const journal = join(temp, 'journal');
   return {
-    temp,
+    temp, copy, env,
     real(kind) {
       cpSync(new URL(`tools/verify-${kind}.mjs`, source), join(copy, 'tools', `verify-${kind}.mjs`));
     },
@@ -345,4 +346,101 @@ test('実際の配置C は架空の既存 Git 管理ファイルを変えず、�
   assert.match(result.stdout, /^Orca 画面：本人確認$/m);
   assert.deepEqual(snapshot(), before);
   report(result, 0, 'オフライン検証');
+});
+
+const ptyUnavailable = process.platform !== 'linux' || !existsSync('/usr/bin/script') || !existsSync('/usr/bin/stty');
+const optionalPrompt = /追加検証：[^\r\n]*\r\n/u;
+const retryPrompt = /再試行できる番号：2=Git（空行で終了）\r\n/u;
+
+function terminalSession(t, { copy, env }, overrides = {}) {
+  // 起動直後の OS 側エコーを切り、検証ツール自身の表示だけを観察する。
+  const child = spawn('/usr/bin/script', ['-qefc', '/usr/bin/stty -echo && exec "$OWC_TEST_NODE" "$OWC_TEST_VERIFY"', '/dev/null'], {
+    cwd: copy, env: { ...env, ...overrides, SHELL: '/bin/sh', OWC_TEST_NODE: process.execPath, OWC_TEST_VERIFY: join(copy, 'tools', 'verify.mjs') },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  t.after(() => child.kill());
+  const finished = once(child, 'close');
+  const output = child.stdout.setEncoding('utf8')[Symbol.asyncIterator]();
+  let pending = '';
+  return {
+    type: (text) => child.stdin.write(text),
+    async through(expected) {
+      let timer;
+      const deadline = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${expected} が端末に表示されませんでした`)), 4_000);
+      });
+      try {
+        while (true) {
+          const match = expected.exec(pending);
+          if (match) {
+            const end = match.index + match[0].length;
+            const result = pending.slice(0, end);
+            pending = pending.slice(end);
+            return result;
+          }
+          const chunk = await Promise.race([output.next(), deadline]);
+          assert.equal(chunk.done, false, `${expected} の表示前に終了しました`);
+          pending += chunk.value;
+        }
+      } finally { clearTimeout(timer); }
+    },
+    async exit(status) {
+      for await (const chunk of output) pending += chunk;
+      assert.deepEqual(await finished, [status, null]);
+      return pending;
+    },
+  };
+}
+
+test('疑似端末の追加検証は番号の訂正を表示し、パス・ID・不正文字列を表示しない', { skip: ptyUnavailable, timeout: 8_000 }, async (t) => {
+  const box = sandbox(t);
+  const term = terminalSession(t, box);
+  await term.through(optionalPrompt);
+  term.type(`3${marker}4\r`);
+  assert.match(await term.through(optionalPrompt), /^追加検証：/u);
+  term.type('1');
+  assert.equal(await term.through(/^1/u), '1');
+  term.type('\x7f');
+  assert.equal(await term.through(/^\x08 \x08/u), '\b \b');
+  term.type('2');
+  assert.equal(await term.through(/^2/u), '2');
+  term.type('\r');
+  await term.through(/Worker 起動はしません。[^\r\n]*\r\n/u);
+  term.type('yes\r');
+  assert.match(await term.through(/Orca 実行ファイルのローカル絶対パス[^\r\n]*\r\n/u), /^Orca 実行ファイル/u);
+  term.type(`C:/Trial/${marker}3/orca.exe\r`);
+  assert.match(await term.through(/Orca 実行ファイルの出所[^\r\n]*\r\n/u), /^Orca 実行ファイル/u);
+  term.type('yes\r');
+  assert.match(await term.through(/Copilot 実行ファイルのローカル絶対パス[^\r\n]*\r\n/u), /^Copilot 実行ファイル/u);
+  term.type('-\r');
+  assert.match(await term.through(/架空台帳 1：Worktree のローカル絶対パス：\r\n/u), /^架空台帳 1：Worktree/u);
+  term.type('C:/Trial/Client\r');
+  assert.equal(await term.through(/架空台帳 1：repoId：\r\n/u), '架空台帳 1：repoId：\r\n');
+  term.type('4\r');
+  assert.match(await term.through(/架空台帳 1：address\.worktree[^\r\n]*\r\n/u), /^架空台帳 1：address/u);
+  // 非表示欄で Ctrl+U で消した値を、次の番号入力で Ctrl+Y しても表示・選択しない。
+  term.type('3\x15\r');
+  assert.match(await term.through(optionalPrompt), /^読取：未実施\r\n/u);
+  term.type('\x19\r');
+  assert.match(await term.through(/追加検証：[^\r\n]*\r\n|配置B：静止した/u), /^追加検証：/u);
+  term.type('\r');
+  assert.match(await term.exit(0), /^版：不明\r\n操作段階：オフライン検証\r\n終了コード：0\r\n/u);
+  assert.deepEqual(box.events(), []);
+});
+
+test('疑似端末の再試行は表示中の番号だけを表示し、Enter で再試行・空行で終了する', { skip: ptyUnavailable, timeout: 8_000 }, async (t) => {
+  const term = terminalSession(t, sandbox(t), { PATH: '' });
+  await term.through(retryPrompt);
+  term.type('1\r');
+  assert.match(await term.through(retryPrompt), /^再試行できる番号：/u);
+  term.type('2');
+  assert.equal(await term.through(/^2/u), '2');
+  term.type('\x08');
+  assert.equal(await term.through(/^\x08 \x08/u), '\b \b');
+  term.type('2');
+  assert.equal(await term.through(/^2/u), '2');
+  term.type('\r');
+  assert.match(await term.through(retryPrompt), /^\r\nNode\.js：合格\r\nGit：失敗\r\n/u);
+  term.type('\r');
+  assert.match(await term.exit(2), /^版：不明\r\n操作段階：Git\r\n終了コード：2\r\n/u);
 });

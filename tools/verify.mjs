@@ -368,9 +368,9 @@ async function optionalMenu(lines) {
   ];
   const states = options.map(() => skipped);
   while (true) {
-    const choices = options.flatMap(([label], index) => states[index] === passed ? [] : [`${index + 1}=${label}${states[index] === failed ? '（再試行）' : ''}`]);
-    console.log(`追加検証：${choices.join('、') || '選択項目なし'}（更新はローカルのみ、空行で終了）`);
-    const { done, value } = await lines.next();
+    const choices = options.flatMap(([label], index) => states[index] === passed ? [] : [[`${index + 1}`, `${label}${states[index] === failed ? '（再試行）' : ''}`]]);
+    console.log(`追加検証：${choices.map(([number, label]) => `${number}=${label}`).join('、') || '選択項目なし'}（更新はローカルのみ、空行で終了）`);
+    const { done, value } = await lines.menu(choices);
     if (done || value === '') break;
     if (!/^[1-4]$/.test(value)) continue;
     const index = Number(value) - 1;
@@ -395,6 +395,72 @@ function display(states) {
   console.log('Orca／Copilot／Worker：未実施');
   console.log('実ダブルクリック：本人確認');
   console.log('一時領域の同期先：本人確認');
+}
+
+function verifyInput() {
+  const { stdin, stdout } = process;
+  // readline 自体には出力を渡さず、パス・ID 等の入力履歴も残さない。
+  const terminal = stdin.isTTY === true;
+  const input = createInterface({ input: stdin, terminal, historySize: 0, crlfDelay: Infinity });
+  const iterator = input[Symbol.asyncIterator]();
+  const echo = terminal && stdout.isTTY === true;
+  let activeMenu;
+  let shown = '';
+  let stopped = false;
+  function menuDigit(value) {
+    return !activeMenu || activeMenu.blocked ? undefined
+      : activeMenu.options.find(([number]) => number === value)?.[0];
+  }
+  function render(digit = '') {
+    if (!echo || digit === shown) return;
+    if (shown) stdout.write('\b \b');
+    if (digit) stdout.write(digit);
+    shown = digit;
+  }
+  function finishMenu() {
+    if (shown) stdout.write('\n');
+    activeMenu = undefined;
+    shown = '';
+  }
+  // 履歴とは別に readline が保持する切り取り値は、番号として表示も採用もしない。
+  // 同じ行で Undo によって戻る場合もあるため、次の行まで無効にする。
+  const rejectYank = (_, key) => {
+    if (activeMenu && key?.name === 'y' && (key.ctrl || key.meta)) activeMenu.blocked = true;
+  };
+  // readline がこのチャンクを処理した後、候補と一致する1桁だけを表示する。
+  // 連続した貼り付けの途中や、メニュー以外のプロンプトでは表示しない。
+  const edited = () => { if (activeMenu) render(menuDigit(input.line)); };
+  if (terminal) {
+    stdin.on('keypress', rejectYank);
+    if (echo) stdin.on('data', edited);
+    input.on('line', (value) => {
+      if (!activeMenu) return;
+      activeMenu.selected = menuDigit(value);
+      render(activeMenu.selected);
+      finishMenu();
+    });
+    input.once('close', () => {
+      stdin.off('keypress', rejectYank);
+      stdin.off('data', edited);
+      finishMenu();
+    });
+  }
+  input.on('SIGINT', () => { stopped = true; input.close(); });
+  const next = () => stopped ? { done: true } : iterator.next();
+  return {
+    next,
+    async menu(options) {
+      if (!terminal) return next();
+      const menu = { options, blocked: input.line !== '', selected: undefined };
+      activeMenu = menu;
+      try {
+        const result = await next();
+        // 先行入力済み、または呼び戻した数字で検証を開始しない。
+        return result.done || result.value === '' ? result : { done: false, value: menu.selected };
+      } finally { finishMenu(); }
+    },
+    close: () => input.close(),
+  };
 }
 
 async function main() {
@@ -440,17 +506,13 @@ async function main() {
   attempt(0);
   attempt(1);
   progress();
-  const input = createInterface({ input: process.stdin, terminal: process.stdin.isTTY === true, crlfDelay: Infinity });
-  const iterator = input[Symbol.asyncIterator]();
-  let stopped = false;
-  input.on('SIGINT', () => { stopped = true; input.close(); });
-  const lines = { next: () => stopped ? { done: true } : iterator.next() };
+  const lines = verifyInput();
   let optionalFailure;
   try {
     while (states.includes(failed)) {
-      const choices = labels.flatMap((label, index) => states[index] === failed ? [`${index + 1}=${label}`] : []);
-      console.log(`再試行できる番号：${choices.join('、')}（空行で終了）`);
-      const { done, value } = await lines.next();
+      const choices = labels.flatMap((label, index) => states[index] === failed ? [[`${index + 1}`, label]] : []);
+      console.log(`再試行できる番号：${choices.map(([number, label]) => `${number}=${label}`).join('、')}（空行で終了）`);
+      const { done, value } = await lines.menu(choices);
       if (done || value === '') break;
       const index = Number(value) - 1;
       if (/^[1-5]$/.test(value) && states[index] === failed) {
@@ -459,7 +521,7 @@ async function main() {
       }
     }
     if (!states.includes(failed)) optionalFailure = await optionalMenu(lines);
-  } finally { input.close(); }
+  } finally { lines.close(); }
   report(labels[states.indexOf(failed)] ?? optionalFailure);
 }
 
