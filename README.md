@@ -8,7 +8,7 @@
 
 | いつ | ダブルクリック | PowerShell での同じ操作 |
 | --- | --- | --- |
-| 新しい製品を登録する時だけ | `Setup.cmd` | `node ./tools/init.mjs` |
+| 初回案内・新しい製品の台帳を作る時 | `Setup.cmd` | `node ./tools/init.mjs --menu` |
 | 新版を試す時 | `Update.cmd` | `node ./tools/update.mjs` |
 | 直前の配布版に戻す時 | `Rollback.cmd` | `node ./tools/update.mjs --rollback` |
 
@@ -45,9 +45,9 @@ Orca Desktop を起動し、GitHub Copilot CLI を有効にして本人のアカ
 
 ### 3. 製品の台帳を作る
 
-`Setup.cmd` を開き、保存先、製品 ID、Worker のモデル ID、対象リポジトリのパスを入力します。パスは1行に1件です。空行で入力を終え、保存先と対象を確認して `yes` で作成します。
+`Setup.cmd` を開き、Enter または `1` でオフライン手入力を選びます。保存先、製品 ID、Worker のモデル ID、対象リポジトリのパス（1行に1件）を入力し、パスの入力を空行で終えます。保存先と対象を確認し、`yes` で作成します。保存せず全文を見るなら `2` です。
 
-Orca に登録済みのローカル Git ルートなら、手入力を減らすために **`Setup.cmd` の代わりに** `node ./tools/init.mjs --orca` で始めます。モデルも番号で選ぶ場合は `node ./tools/init.mjs --orca --select-model copilot` を使います。プレビューだけなら `--dry-run` を付けます。
+必要なときだけ、`3` で環境診断、`4` で入力した Git ルートの Orca 登録照合、`5` で登録照合とモデル選択に進めます。`4` はモデル ID を手入力し、`5` は Copilot または Codex を選んでその Agent のモデルだけを照会します。どちらも `yes` で保存します。Orca が未導入、または照会に失敗した場合は `1` で再開できます。引数なしの `node ./tools/init.mjs` は従来どおりメニューを表示せず、オフライン手入力を始めます。
 
 [初期化の手順と自動入力の範囲](docs/initialize.md)を確認してください。初期化だけでは Worker は起動しません。Node.js を使わない場合は、非公開の `Projects` の下に製品ごとの空フォルダを作り、次の2枚を同名でコピーします。**記入するのはコピー先だけです。**
 

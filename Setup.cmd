@@ -7,7 +7,7 @@
 @"%ORCA_NODE_EXE%" --version >nul 2>&1 || goto :node_unavailable
 
 @(
-  "%ORCA_NODE_EXE%" "%~dp0tools\init.mjs"
+  "%ORCA_NODE_EXE%" "%~dp0tools\init.mjs" --menu
   call set "ORCA_EXIT_CODE=%%errorlevel%%"
   setlocal EnableDelayedExpansion
   if not "!ORCA_EXIT_CODE!"=="0" >&2 echo Setup.cmd failed. Review the error above before retrying.

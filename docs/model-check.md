@@ -4,7 +4,7 @@
 
 ## 初期化時の番号選択
 
-初期化ツールを含む配布版で、Orca に登録済みのローカル Git ルートを使う場合は、次のコマンドで保存前に試せる。対象 Agent に合わせて `copilot` または `codex` を指定する。
+初期化ツールを含む配布版では、`Setup.cmd` の `5` で対象 Agent（Copilot または Codex）を選び、入力した Git ルートのモデル一覧に共通する ID を番号で選べる。`4` はモデル ID を手入力し、モデル一覧を照会しない。保存なしで選択を試すには、Orca に登録済みのローカル Git ルートを使い、次のコマンドで対象 Agent に合わせて `copilot` または `codex` を指定する。
 
 ```powershell
 node ./tools/init.mjs --orca --select-model copilot --dry-run

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { accessSync, constants, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -97,6 +97,42 @@ const answers = (f, overrides = {}) => {
   const { privateRoot = f.privateRoot, id = '架空製品', model = 'vendor/model-1', repos = [f.repo], confirm = 'yes' } = overrides;
   return [privateRoot, id, model, ...repos, '', confirm, ''].join('\n');
 };
+
+test('--menu の空行はオフライン手入力を既定にし、yes で台帳を作る', (t) => {
+  const f = fixture(t);
+  const result = run(f, { args: ['--menu'], input: `\n${answers(f)}` });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /1\. オフライン手入力（既定）[\s\S]*非公開ルート[\s\S]*台帳2枚を作成しました/);
+  const dest = join(f.privateRoot, 'Projects', '架空製品');
+  assert.deepEqual(readdirSync(dest).sort(), ['PROJECT.md', 'REPOSITORIES.md']);
+  assert.deepEqual(rows(readFileSync(join(dest, 'REPOSITORIES.md'), 'utf8'))[2].slice(0, 2), ['未確認', '未確認']);
+});
+
+test('--menu の番号 2 は台帳の全文を表示するだけで保存しない', (t) => {
+  const f = fixture(t);
+  const result = run(f, { args: ['--menu'], input: `2\n${answers(f)}` });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /--- PROJECT\.md ---[\s\S]*--- REPOSITORIES\.md ---[\s\S]*ドライラン/);
+  assert.doesNotMatch(result.stdout, /yes と入力/);
+  assert.deepEqual(readdirSync(f.privateRoot), []);
+});
+
+test('--menu の終了・不正な番号・EOF は台帳入力に進まない', (t) => {
+  const f = fixture(t);
+  const stopped = run(f, { args: ['--menu'], input: `0\n${answers(f)}` });
+  assert.equal(stopped.status, 0, stopped.stderr);
+  assert.doesNotMatch(stopped.stdout, /非公開ルート|^  6\./m);
+  for (const [input, message] of [['', /入力が終了/], ['01\n', /半角数字/], ['6\n', /半角数字/], ['7\n', /半角数字/], ['& nope\n', /半角数字/]]) {
+    const result = run(f, { args: ['--menu'], input });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, message);
+    assert.doesNotMatch(result.stdout, /非公開ルート/);
+  }
+  const incompatible = run(f, { args: ['--menu', '--orca'], input: '' });
+  assert.equal(incompatible.status, 1);
+  assert.equal(incompatible.stdout, '');
+  assert.deepEqual(readdirSync(f.privateRoot), []);
+});
 
 function interceptSecondWrite(f, action) {
   const preload = join(f.root, 'intercept-write.cjs');
@@ -270,6 +306,100 @@ function modelSelectionFixture(t, agent = 'copilot') {
   const calls = () => readFileSync(fake.calls, 'utf8').trim().split('\n').map(JSON.parse);
   return { f, fake, selectors, showCalls, modelCalls, catalog, input, select, calls };
 }
+
+test('--menu の診断は既存 doctor の結果とオフライン再開方法を表示する', (t) => {
+  const f = fixture(t);
+  const result = run(f, { args: ['--menu'], input: '3\n', env: { PATH: f.root } });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /診断[\s\S]*CLI のバージョン[\s\S]*導入済み Skill[\s\S]*Orca：CLI をインストール/);
+  assert.match(result.stderr, /再開するには.*1.*オフライン手入力/);
+  assert.doesNotMatch(result.stdout, /非公開ルート/);
+  assert.deepEqual(readdirSync(f.privateRoot), []);
+});
+
+test('--menu の番号 4 はモデル手入力後に指定した Git ルートだけを照合し、yes で保存する', { skip: !orcaPlatform }, (t) => {
+  const f = fixture(t);
+  const fake = orcaFixture(f);
+  const worktree = orcaWorktree(f.repo);
+  const show = ['worktree', 'show', '--worktree', `path:${f.repo}`, '--json'];
+  const env = { ...fake.env, OWC_TEST_RESPONSES: JSON.stringify({
+    [show[3]]: JSON.stringify({ ok: true, result: { worktree } }),
+  }) };
+  const calls = () => readFileSync(fake.calls, 'utf8').trim().split('\n').map(JSON.parse);
+
+  const declined = run(f, { args: ['--menu'], env, input: `4\n${answers(f, { confirm: 'no' })}` });
+  assert.equal(declined.status, 0, declined.stderr);
+  assert.deepEqual(readdirSync(f.privateRoot), []);
+  assert.deepEqual(calls(), [show]);
+
+  const accepted = run(f, { args: ['--menu'], env, input: `4\n${answers(f)}` });
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /Worker モデル ID:\n[\s\S]*worktree show[\s\S]*yes と入力[\s\S]*台帳2枚を作成しました/);
+  assert.doesNotMatch(accepted.stdout + accepted.stderr, /非公開の生出力/);
+  assert.deepEqual(calls(), [show, show]);
+  const destination = join(f.privateRoot, 'Projects', '架空製品');
+  assert.match(readFileSync(join(destination, 'PROJECT.md'), 'utf8'), /workerModelId.*`vendor\/model-1`/);
+  const [repo] = rows(readFileSync(join(destination, 'REPOSITORIES.md'), 'utf8')).slice(2);
+  assert.deepEqual([repo[0], repo[6]], [`\`${worktree.repoId}\``, `\`${worktree.address.worktree}\``]);
+});
+
+test('--menu の番号 4 と 5 は Orca 未導入なら保存せず、番号 1 で再開できる', { skip: !orcaPlatform }, (t) => {
+  const f = fixture(t);
+  const orcaName = process.platform === 'win32' ? 'orca.exe' : 'orca-ide';
+  const env = { PATH: process.env.PATH.split(delimiter)
+    .filter((dir) => !existsSync(join(dir.trim().replace(/^"|"$/g, ''), orcaName))).join(delimiter) };
+  const withModelSelection = [f.privateRoot, '架空製品', f.repo, '', '1', 'yes', ''].join('\n');
+  for (const input of [`4\n${answers(f)}`, `5\n1\n${withModelSelection}`]) {
+    const result = run(f, { args: ['--menu'], env, input });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /信頼できる PATH に実行可能な orca/);
+    assert.match(result.stderr, /再開するには.*1.*オフライン手入力/);
+    assert.doesNotMatch(result.stdout, /^プレビュー:|yes と入力/m);
+    assert.deepEqual(readdirSync(f.privateRoot), []);
+  }
+  const offline = run(f, { args: ['--menu'], env, input: `1\n${answers(f)}` });
+  assert.equal(offline.status, 0, offline.stderr);
+  const [repo] = rows(readFileSync(join(f.privateRoot, 'Projects', '架空製品', 'REPOSITORIES.md'), 'utf8')).slice(2);
+  assert.deepEqual([repo[0], repo[6]], ['未確認', '未確認']);
+});
+
+test('--menu の番号 4 は登録照合に失敗しても生の応答を出さず、オフライン再開を案内する', { skip: !orcaPlatform }, (t) => {
+  const f = fixture(t);
+  const fake = orcaFixture(f);
+  const result = run(f, { args: ['--menu'], input: `4\n${answers(f)}`, env: { ...fake.env, OWC_TEST_RESPONSE: '非公開の応答ラベル' } });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ローカル Git ルートを照合できません/);
+  assert.match(result.stderr, /再開するには.*1.*オフライン手入力/);
+  assert.doesNotMatch(result.stdout + result.stderr, /非公開の(?:生出力|応答ラベル)|^プレビュー:|yes と入力/m);
+  assert.deepEqual(JSON.parse(readFileSync(fake.calls, 'utf8')), ['worktree', 'show', '--worktree', `path:${f.repo}`, '--json']);
+  assert.deepEqual(readdirSync(f.privateRoot), []);
+});
+
+test('--menu の番号 5 は指定した Agent と Git ルートに限って照会する', { skip: !orcaPlatform }, (t) => {
+  for (const [number, agent] of [['1', 'copilot'], ['2', 'codex']]) {
+    const s = modelSelectionFixture(t, agent);
+    const listing = s.catalog(['vendor/model-a']);
+    const result = s.select([listing, listing], `5\n${number}\n${s.input('1', 'yes')}`, { args: ['--menu'] });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(s.calls(), [...s.showCalls, ...s.modelCalls]);
+    assert.match(result.stdout, new RegExp(`worktree show.*agent models --agent ${agent}`));
+    assert.doesNotMatch(result.stdout, /Worker モデル ID:\n/);
+    const project = readFileSync(join(s.f.privateRoot, 'Projects', '架空製品', 'PROJECT.md'), 'utf8');
+    assert.match(project, /workerModelId.*`vendor\/model-a`/);
+  }
+});
+
+test('--menu のオフライン経路や Agent の未確定では Orca を呼ばない', { skip: !orcaPlatform }, (t) => {
+  const f = fixture(t);
+  const fake = orcaFixture(f);
+  for (const [input, status] of [[`1\n${answers(f, { confirm: 'no' })}`, 0], [`2\n${answers(f)}`, 0],
+    ['0\n', 0], ['', 1], [`6\n1\n${answers(f)}`, 1], ['4\n', 1], ['5\n', 1], ['5\n\n', 1], ['5\n1 & echo not-an-agent\n', 1]]) {
+    const result = run(f, { args: ['--menu'], env: fake.env, input });
+    assert.equal(result.status, status, result.stderr);
+    assert.throws(() => readFileSync(fake.calls), { code: 'ENOENT' });
+  }
+  assert.deepEqual(readdirSync(f.privateRoot), []);
+});
 
 test('--select-model は照合後に単体照会し、先頭一覧順の共通 ID を番号で保存する', { skip: !orcaPlatform }, (t) => {
   const s = modelSelectionFixture(t);
@@ -575,6 +705,7 @@ test('--help は入力せずに使い方を表示する', (t) => {
   assert.match(result.stdout, /--orca.*ローカル Orca/);
   assert.match(result.stdout, /--orca-cli.*絶対パス/);
   assert.match(result.stdout, /--select-model.*copilot.*codex/);
+  assert.match(result.stdout, /--menu は初回案内/);
   assert.doesNotMatch(result.stdout, /絶対パス）:/);
   assert.deepEqual(readdirSync(f.privateRoot), []);
 });

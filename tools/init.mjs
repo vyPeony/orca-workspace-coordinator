@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { accessSync, closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -12,6 +12,7 @@ import { fillProject, fillRepositories, isModelId, isProjectId, isSafeCell, isSa
 const realpath = realpathSync.native;
 const distribution = realpath(fileURLToPath(new URL('../', import.meta.url)));
 const filenames = ['PROJECT.md', 'REPOSITORIES.md'];
+const offlineResume = '再開するには Setup.cmd を開き直して 1（オフライン手入力）を選ぶか、node tools/init.mjs を実行してください。';
 const gitEnv = {
   ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
   GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
@@ -360,7 +361,8 @@ function distributionVersion(templates) {
 
 async function main(args) {
   if (args.length === 1 && args[0] === '--help') {
-    console.log(`使い方: node tools/init.mjs [--dry-run] [--orca [--orca-cli <絶対パス>] [--select-model <copilot|codex>]] または --help
+    console.log(`使い方: node tools/init.mjs [--dry-run] [--orca [--orca-cli <絶対パス>] [--select-model <copilot|codex>]] または --menu / --help
+--menu は初回案内を表示します。他の引数とは併用できません。
 Git と Node.js が必要です。通常は非公開ルート、製品 ID、Worker モデル ID、Git ルートを順に入力します。
 非公開ルートは空行でホーム直下の OWC-Private。新規の場合は既存の親の直下を指定してください。
 Git ルートは1行に1件入力し、空行で終了します。パスはローカルの絶対パスを指定してください。
@@ -371,13 +373,14 @@ Git ルートは1行に1件入力し、空行で終了します。パスはロ�
 --orca は入力した Git ルートだけをローカル Orca に照会し、repo ID とセレクターを確認します。--dry-run と併用できます。
 --orca-cli <絶対パス> は Linux 専用。--orca と併用し、信頼できる orca-ide を明示します。Windows は PATH 上の orca.exe のみです。
 --select-model <copilot|codex> は --orca と併用します。モデル ID の手入力を省き、Git ルート照合後に共通の候補を番号で選びます。既定値はありません。
---orca を付けない場合は Orca に接続しません。--select-model を付けない場合はモデル一覧を照会しません。設定は変更しません。`);
+メニューを使わない場合、--orca を付けなければ Orca に接続せず、--select-model を付けなければモデル一覧を照会しません。設定は変更しません。`);
     return;
   }
+  const menu = args.length === 1 && args[0] === '--menu';
   const flags = new Set();
   let orcaPath;
   let modelAgent;
-  for (let i = 0; i < args.length; i++) {
+  for (let i = 0; !menu && i < args.length; i++) {
     const arg = args[i];
     if (flags.has(arg) || !['--dry-run', '--orca', '--orca-cli', '--select-model'].includes(arg)) {
       throw new Error('不明または重複した引数です。--help を参照してください。');
@@ -394,7 +397,7 @@ Git ルートは1行に1件入力し、空行で終了します。パスはロ�
   if (orcaPath && !flags.has('--orca')) throw new Error('--orca-cli は --orca と併用してください。');
   if (modelAgent && !flags.has('--orca')) throw new Error('--select-model は --orca と併用してください。');
   const explicitExecutable = orcaPath && explicitOrcaExecutable(orcaPath);
-  const dryRun = flags.has('--dry-run');
+  let dryRun = flags.has('--dry-run');
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const lines = rl[Symbol.asyncIterator]();
   const ask = async (prompt) => {
@@ -403,7 +406,41 @@ Git ルートは1行に1件入力し、空行で終了します。パスはロ�
     if (done) throw new Error('入力が終了したため中止しました。');
     return value;
   };
+  let menuQuery = false;
   try {
+    if (menu) {
+      const choice = await ask(`初回セットアップ（Worker は起動しません）
+  1. オフライン手入力（既定）
+  2. オフラインプレビュー（保存しない）
+  3. 環境診断（CLI のバージョン、Orca の導入済み Skill を照会。保存なし）
+  4. Orca 登録照合（モデルは手入力。入力した Git ルートの worktree show のみ）
+  5. Orca 登録照合とモデル選択（入力した Git ルートと選んだ Agent のみ照会）
+  0. 終了
+番号（半角数字、空行で 1）:`);
+      if (choice === '0') return;
+      if (!['', '1', '2', '3', '4', '5'].includes(choice)) throw new Error('一覧にある番号を半角数字で入力してください。');
+      dryRun = choice === '2';
+      if (choice === '3') {
+        const diagnosis = spawnSync(process.execPath, [join(distribution, 'tools', 'doctor.mjs')], {
+          shell: false, windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'],
+        });
+        if (diagnosis.status !== 0) {
+          if (diagnosis.status === null) console.error('環境診断を実行できませんでした。');
+          console.error(offlineResume);
+          process.exitCode = diagnosis.status ?? 1;
+        }
+        return;
+      }
+      if (choice === '4' || choice === '5') {
+        menuQuery = true;
+        flags.add('--orca');
+      }
+      if (choice === '5') {
+        const agentChoice = await ask('モデル一覧の照会先（既定なし）: 1. Copilot　2. Codex');
+        if (agentChoice !== '1' && agentChoice !== '2') throw new Error('1 または 2 を半角数字で入力してください。');
+        modelAgent = agentChoice === '1' ? 'copilot' : 'codex';
+      }
+    }
     const defaultRoot = join(homedir(), 'OWC-Private');
     const rootAnswer = await ask(`非公開ルート（絶対パス、空行で ${isSafeCell(defaultRoot) ? defaultRoot : 'ホーム直下の OWC-Private'}）:`);
     const privateInput = rootAnswer === '' ? defaultRoot : unquotePath(rootAnswer);
@@ -442,8 +479,12 @@ Git ルートは1行に1件入力し、空行で終了します。パスはロ�
     }
     if (flags.has('--orca')) {
       const executable = explicitExecutable ?? orcaExecutable();
+      if (menu) console.log(modelAgent
+        ? `入力した Git ルートを worktree show で照合し、agent models --agent ${modelAgent} で共通モデルを照会します。`
+        : '入力した Git ルートだけを worktree show で照合します。');
       fillOrcaRepositories(repositories, executable);
       if (modelAgent) model = await selectOrcaModel(repositories, executable, modelAgent, ask);
+      menuQuery = false;
     }
     const { privateRoot, destination } = plan;
     const templates = filenames.map((name) => readFileSync(join(distribution, 'templates', 'workspace', name)));
@@ -472,6 +513,9 @@ Git ルートは1行に1件入力し、空行で終了します。パスはロ�
     }
     writeDocuments(plan, id, documents);
     console.log('台帳2枚を作成しました。');
+  } catch (error) {
+    if (menuQuery) console.error(offlineResume);
+    throw error;
   } finally {
     rl.close();
   }

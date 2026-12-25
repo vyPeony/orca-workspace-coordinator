@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 const launchers = [
-  ['Setup.cmd', String.raw`"%ORCA_NODE_EXE%" "%~dp0tools\init.mjs"`],
+  ['Setup.cmd', String.raw`"%ORCA_NODE_EXE%" "%~dp0tools\init.mjs" --menu`],
   ['Update.cmd', String.raw`"%ORCA_NODE_EXE%" "%~dp0tools\update.mjs"`],
   ['Rollback.cmd', String.raw`"%ORCA_NODE_EXE%" "%~dp0tools\update.mjs" --rollback`],
 ];

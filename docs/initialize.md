@@ -1,10 +1,21 @@
 # 初期化：製品ごとの台帳をまとめて作る
 
-製品を追加するときだけ `Setup.cmd` を開く。PowerShell なら配布フォルダの `README.md` と同じ階層で次のコマンドを実行する。Node.js と Git を使う。npm パッケージや追加の AI 契約は不要。Copilot への依頼、Orca の登録、Bot の規則の変更は行わない。
+初回案内を見るときや製品の台帳を追加するときは `Setup.cmd` を開く。PowerShell なら配布フォルダの `README.md` と同じ階層で次のコマンドを実行する。Node.js と Git を使う。npm パッケージや追加の AI 契約は不要。Worker の起動、Orca への登録、Bot の規則の変更は行わない。
 
 ```powershell
-node ./tools/init.mjs
+node ./tools/init.mjs --menu
 ```
+
+| 番号 | 操作 | 照会・保存の範囲 |
+| --- | --- | --- |
+| `1` または Enter | オフライン手入力 | ローカル Git のみ。確認後の `yes` で台帳を保存 |
+| `2` | オフラインプレビュー | ローカル Git のみ。台帳の全文を表示し、保存しない |
+| `3` | 環境診断 | [既存の診断](setup.md#一括診断)で CLI のバージョンと、Orca のバージョンを確認できた場合は導入済み Skill を照会。保存しない |
+| `4` | Orca 登録照合（`--orca` 相当） | モデル ID は手入力。入力した Git ルートだけを `worktree show` で照合し、`yes` で保存 |
+| `5` | Orca 登録照合とモデル選択（`--orca --select-model` 相当） | Copilot または Codex を選ぶ。入力した Git ルートを `worktree show` で照合し、その Worktree で選んだ Agent のモデルだけを `agent models` で照会。共通 ID を番号で選び、`yes` で保存 |
+| `0` | 終了 | 照会・保存なし |
+
+使う番号だけを選ぶ。Orca が未導入、または必要な照会に失敗した場合は、`Setup.cmd` を開き直して `1` を選べる。引数なしの `node ./tools/init.mjs` でも、メニューを通さず従来の手入力を始められる。照会結果に個人用の情報が含まれ得るため公開しない。
 
 Windows では Python は不要。Linux 検証環境で台帳を作成するときは、同名フォルダを上書きしないよう `/usr/bin/python3` の標準 `ctypes` と `renameat2(RENAME_NOREPLACE)` を使う。対応しない環境では通常の名前変更に切り替えず、作成を中止する。書き込み対象は Windows と Linux のみ。
 
@@ -17,7 +28,7 @@ Windows では Python は不要。Linux 検証環境で台帳を作成すると�
 | 3 | Worker のモデル ID | [モデル一覧](model-check.md)で確認した ID。表示名や自動選択は使わない |
 | 4 | 対象リポジトリ | ローカルの Git ルートの絶対パスを1行に1件。最後は空行で確定 |
 
-保存先と対象を確認してから `yes` で作成する。試すだけなら `node ./tools/init.mjs --dry-run` で確認する。コンソールには個人用の情報が含まれ得るため、そのまま公開しない。
+保存先と対象を確認してから `yes` で作成する。試すだけならメニューの `2` または `node ./tools/init.mjs --dry-run` を使う。
 
 ## 登録済みの情報を読み取る場合
 
