@@ -152,8 +152,8 @@ test('CRLF の配布テンプレートでプレビューと同一バイトの台
 
 test('Git 改変で失敗した再実行拒否だけを選び、新規領域で再試行する', () => {
   const run = changedInit(`
-    const { appendFileSync, readdirSync } = await import('node:fs');
-    if (process.exitCode === 1 && readdirSync('..').filter(name => name.startsWith('owc-verify-')).length === 1) {
+    const { appendFileSync, readdirSync: readRetryDirectories } = await import('node:fs');
+    if (process.exitCode === 1 && readRetryDirectories('..').filter(name => name.startsWith('owc-verify-')).length === 1) {
       appendFileSync('試用 サーバー/.git/HEAD', 'fictional-private-marker');
     }
   `);

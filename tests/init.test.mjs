@@ -3,7 +3,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { accessSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
@@ -27,9 +27,9 @@ function fixture(t) {
   return { root, privateRoot, repo };
 }
 
-function run({ root, privateRoot, repo }, { cli = join(source, 'tools', 'init.mjs'), args = [], env = {}, input = [privateRoot, '架空製品', 'vendor/model-1', repo, '', 'yes', ''].join('\n') } = {}) {
+function run({ root, privateRoot, repo }, { cli = join(source, 'tools', 'init.mjs'), args = [], env = {}, timeout = 10000, input = [privateRoot, '架空製品', 'vendor/model-1', repo, '', 'yes', ''].join('\n') } = {}) {
   return spawnSync(process.execPath, [cli, ...args], {
-    cwd: root, env: { ...process.env, ...env, HOME: root, USERPROFILE: root }, input, encoding: 'utf8', timeout: 10000,
+    cwd: root, env: { ...process.env, ...env, HOME: root, USERPROFILE: root }, input, encoding: 'utf8', timeout,
   });
 }
 
@@ -38,6 +38,7 @@ const rows = (md) => md.split('\n').filter((line) => line.startsWith('|')).map((
 function zipCopy(parent) {
   const distribution = join(parent, '別の 配布物');
   for (const file of ['tools/init.mjs', 'tools/distribution-lock.mjs', 'tools/runtime.cjs', 'tools/git-prerequisite.mjs', 'dist/init.mjs', 'dist/catalog.mjs',
+    'tools/repositories.mjs', 'dist/repositories.mjs',
     'templates/workspace/PROJECT.md', 'templates/workspace/REPOSITORIES.md']) {
     cpSync(join(source, file), join(distribution, file));
   }
@@ -122,8 +123,9 @@ test('--menu の終了・不正な番号・EOF は台帳入力に進まない', 
   const f = fixture(t);
   const stopped = run(f, { args: ['--menu'], input: `0\n${answers(f)}` });
   assert.equal(stopped.status, 0, stopped.stderr);
-  assert.doesNotMatch(stopped.stdout, /非公開ルート|^  6\./m);
-  for (const [input, message] of [['', /入力が終了/], ['01\n', /半角数字/], ['6\n', /半角数字/], ['7\n', /半角数字/], ['& nope\n', /半角数字/]]) {
+  assert.doesNotMatch(stopped.stdout, /^非公開ルート/m);
+  assert.match(stopped.stdout, /^  6\..*\n  7\./m);
+  for (const [input, message] of [['', /入力が終了/], ['01\n', /半角数字/], ['8\n', /半角数字/], ['& nope\n', /半角数字/]]) {
     const result = run(f, { args: ['--menu'], input });
     assert.equal(result.status, 1);
     assert.match(result.stderr, message);
@@ -322,7 +324,7 @@ test('--menu の終了は Git 未導入でも利用できる', (t) => {
 
 test('--menu の台帳操作は Git 未導入なら台帳入力前に止まる', (t) => {
   const f = fixture(t);
-  for (const choice of ['', '1', '2', '4', '5']) {
+  for (const choice of ['', '1', '2', '4', '5', '6', '7']) {
     const result = run(f, { args: ['--menu'], input: `${choice}\n`, env: { PATH: f.root } });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stdout, /番号（半角数字、空行で 1）/);
@@ -419,7 +421,7 @@ test('--menu のオフライン経路や Agent の未確定では Orca を呼ば
   const f = fixture(t);
   const fake = orcaFixture(f);
   for (const [input, status] of [[`1\n${answers(f, { confirm: 'no' })}`, 0], [`2\n${answers(f)}`, 0],
-    ['0\n', 0], ['', 1], [`6\n1\n${answers(f)}`, 1], ['4\n', 1], ['5\n', 1], ['5\n\n', 1], ['5\n1 & echo not-an-agent\n', 1]]) {
+    ['0\n', 0], ['', 1], ['6\n1\n', 1], ['4\n', 1], ['5\n', 1], ['5\n\n', 1], ['5\n1 & echo not-an-agent\n', 1]]) {
     const result = run(f, { args: ['--menu'], env: fake.env, input });
     assert.equal(result.status, status, result.stderr);
     assert.throws(() => readFileSync(fake.calls), { code: 'ENOENT' });
@@ -907,8 +909,8 @@ test('パスの違う同一リポジトリの Worktree を重複登録しない'
   assert.deepEqual(readdirSync(f.privateRoot), []);
 });
 
-async function swapBeforeConfirmation(t, f, input, swap, { args = [], env = {} } = {}) {
-  const child = spawn(process.execPath, [join(source, 'tools', 'init.mjs'), ...args], {
+async function swapBeforeConfirmation(t, f, input, swap, { cli = join(source, 'tools', 'init.mjs'), args = [], env = {} } = {}) {
+  const child = spawn(process.execPath, [cli, ...args], {
     cwd: f.root, env: { ...process.env, ...env, HOME: f.root, USERPROFILE: f.root },
   });
   t.after(() => child.kill());
@@ -935,6 +937,251 @@ async function swapBeforeConfirmation(t, f, input, swap, { args = [], env = {} }
 
 const gitChanged = /Git.*(?:変わった|再確認できなかった).*再実行.*確認/;
 const orcaChanged = /Orca.*(?:変わった|再確認できなかった).*再実行.*確認/;
+
+function bulkFixture(t, count = 3) {
+  const f = fixture(t);
+  const parent = join(f.root, '製品 の Git');
+  mkdirSync(parent);
+  const repos = Array.from({ length: count }, (_, index) => {
+    const path = join(parent, `${String(index + 1).padStart(2, '0')} 架空`);
+    mkdirSync(path);
+    git(path, 'init', '--quiet');
+    return path;
+  });
+  const fake = orcaFixture(f);
+  const worktrees = repos.map((path, index) => orcaWorktree(path, {
+    repoId: `repo-${index}`, address: { environment: 'local', worktree: `identity:wt2:local:fixture_${index}` },
+  }));
+  const show = repos.map((path) => ['worktree', 'show', '--worktree', `path:${path}`, '--json']);
+  const env = { ...fake.env, OWC_TEST_RESPONSES: JSON.stringify(Object.fromEntries(worktrees.map((worktree) =>
+    [`path:${worktree.path}`, JSON.stringify({ ok: true, result: { worktree } })]))) };
+  const input = (...tail) => ['6', f.privateRoot, '架空製品', `"${parent}"`, ...tail, ''].join('\n');
+  const calls = () => existsSync(fake.calls) ? readFileSync(fake.calls, 'utf8').trim().split('\n').map(JSON.parse) : [];
+  const dest = join(f.privateRoot, 'Projects', '架空製品');
+  return { f, parent, repos, fake, worktrees, show, env, input, calls, dest };
+}
+
+test('メニュー 6 は親直下の独立 Git だけを表示し、新規台帳には明示した番号だけ保存する', { skip: !orcaPlatform }, (t) => {
+  const b = bulkFixture(t);
+  const cli = join(zipCopy(b.f.root), 'tools', 'init.mjs');
+  const nested = join(b.parent, '通常フォルダ', '孫 Repo');
+  mkdirSync(nested, { recursive: true });
+  git(nested, 'init', '--quiet');
+  git(b.parent, 'init', '--quiet', '--bare', join(b.parent, 'Bare Repo'));
+  symlinkSync(b.repos[0], join(b.parent, '別名 リンク'), 'junction');
+  seedCommit(b.repos[0]);
+  git(b.repos[0], 'worktree', 'add', '--quiet', '--detach', join(b.parent, '連携 Worktree'));
+  git(b.parent, 'init', '--quiet', `--separate-git-dir=${join(b.f.root, '分離管理')}`, join(b.parent, '分離 Repo'));
+  const result = run(b.f, { cli, args: ['--menu'], env: b.env, input: b.input('3, 1', 'vendor/model-1', 'yes') });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /1\. .*01 架空[\s\S]*2\. .*02 架空[\s\S]*3\. .*03 架空/);
+  assert.doesNotMatch(result.stdout, /孫 Repo|Bare Repo|別名 リンク|連携 Worktree|分離 Repo/);
+  assert.match(result.stdout, /他製品.*台帳.*active.*ローカル[\s\S]*worktree show/);
+  assert.match(result.stdout, /プレビュー[\s\S]*本人専用.*同期.*yes と入力/);
+  assert.deepEqual(b.calls(), [b.show[0], b.show[2], b.show[0], b.show[2]]);
+  assert.deepEqual(rows(readFileSync(join(b.dest, 'REPOSITORIES.md'), 'utf8')).slice(2).map((row) => row[0]), ['`repo-0`', '`repo-2`']);
+});
+
+function bulkPlanFixture(b) {
+  const cli = join(zipCopy(b.f.root), 'tools', 'init.mjs');
+  mkdirSync(b.dest, { recursive: true });
+  const ledger = join(b.dest, 'REPOSITORIES.md');
+  writeFileSync(ledger, '保存済み\n');
+  // This adapter tests the front end's hand-off while the storage implementation is tested separately.
+  writeFileSync(join(dirname(cli), 'repositories.mjs'), `
+    import { appendFileSync, readFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    const file = (root, project) => join(root, 'Projects', project, 'REPOSITORIES.md');
+    function plan(options, line) {
+      return { lines: [line], changed: true, before: readFileSync(file(options.root, options.project), 'utf8') };
+    }
+    function save(kind, options, preview) {
+      const target = file(options.root, options.project);
+      if (readFileSync(target, 'utf8') !== preview.before) throw new Error('台帳が変更されました。');
+      appendFileSync(target, JSON.stringify([kind, options.project, options.repositories?.map(({ path, name, repoId, selector, base }) =>
+        ({ path, name, repoId, selector, base }))]) + '\\n');
+    }
+    export const planBulk = (options) => plan(options, '差分: 行を追加');
+    export const saveBulk = (options, preview) => save('追加', options, preview);
+    export const planRestore = (options) => plan(options, '差分: 直近の追加を取り消す');
+    export const saveRestore = (options, preview) => save('復旧', options, preview);
+  `);
+  return { cli, ledger };
+}
+
+test('メニュー 6 の既存製品はモデルを聞かずローカル照合を予告し、明示した all を保存に渡す', { skip: !orcaPlatform }, (t) => {
+  const b = bulkFixture(t);
+  const { cli, ledger } = bulkPlanFixture(b);
+  const result = run(b.f, { cli, args: ['--menu'], env: b.env, input: b.input('all', 'yes') });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /他製品.*台帳.*active.*ローカル[\s\S]*worktree show[\s\S]*差分: 行を追加[\s\S]*本人専用.*同期.*yes と入力/);
+  assert.doesNotMatch(result.stdout, /^Worker モデル ID:/m);
+  assert.deepEqual(b.calls(), [...b.show, ...b.show]);
+  const [before, transaction] = readFileSync(ledger, 'utf8').trimEnd().split('\n');
+  assert.equal(before, '保存済み');
+  assert.deepEqual(JSON.parse(transaction), ['追加', '架空製品', b.worktrees.map(({ path, repoId, address }, i) => ({
+    path, repoId, name: `0${i + 1} 架空`, selector: address.worktree,
+  }))]);
+});
+
+test('メニュー 6 は番号の重複・範囲外・空行・EOF で選択せず、Orca も呼ばない', { skip: !orcaPlatform }, (t) => {
+  const b = bulkFixture(t);
+  const cli = join(zipCopy(b.f.root), 'tools', 'init.mjs');
+  for (const [input, status] of [[b.input('1, 1'), 1], [b.input('4'), 1], [b.input(''), 0], [b.input(), 1]]) {
+    const result = run(b.f, { cli, args: ['--menu'], env: b.env, input });
+    assert.equal(result.status, status, result.stderr);
+    assert.match(result.stdout, /対象を all/);
+    assert.doesNotMatch(result.stdout, /^Worker モデル ID:|^プレビュー:/m);
+    assert.deepEqual(b.calls(), []);
+    assert.deepEqual(readdirSync(b.f.privateRoot), []);
+  }
+});
+
+test('メニュー 6 は区別できない Git フォルダ名を候補として提示しない', { skip: process.platform !== 'linux' }, (t) => {
+  const b = bulkFixture(t);
+  const cli = join(zipCopy(b.f.root), 'tools', 'init.mjs');
+  for (const suffix of ['Ｇit Repo', 'git repo']) git(b.parent, 'init', '--quiet', join(b.parent, suffix));
+  const result = run(b.f, { cli, args: ['--menu'], env: b.env, input: b.input('all', 'vendor/model-1', 'yes') });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /一意に区別できない/);
+  assert.doesNotMatch(result.stdout, /Ｇit Repo|git repo|対象を all|^プレビュー:/m);
+  assert.deepEqual(b.calls(), []);
+  assert.deepEqual(readdirSync(b.f.privateRoot), []);
+});
+
+test('メニュー 6 の既存追加は確認後に Orca ID が変わるとストレージの保存に進まない', { skip: !orcaPlatform, timeout: 5000 }, async (t) => {
+  const b = bulkFixture(t);
+  const { cli, ledger } = bulkPlanFixture(b);
+  const responseFile = join(b.f.root, 'bulk-orca-response');
+  const respond = (worktree) => writeFileSync(responseFile, JSON.stringify({ ok: true, result: { worktree } }));
+  respond(b.worktrees[0]);
+  const error = await swapBeforeConfirmation(t, b.f, b.input('1', 'yes'), () => {
+    respond({ ...b.worktrees[0], repoId: 'changed-id' });
+  }, { cli, args: ['--menu'], env: { ...b.env, OWC_TEST_RESPONSE_FILE: responseFile } });
+  assert.match(error, orcaChanged);
+  assert.deepEqual(b.calls(), [b.show[0], b.show[0]]);
+  assert.equal(readFileSync(ledger, 'utf8'), '保存済み\n');
+});
+
+test('メニュー 6 で新規の差分表示中に同じ製品が作られたら上書きも既存追加への切替もしない', { skip: !orcaPlatform, timeout: 5000 }, async (t) => {
+  const b = bulkFixture(t);
+  const cli = join(zipCopy(b.f.root), 'tools', 'init.mjs');
+  const ledger = join(b.dest, 'REPOSITORIES.md');
+  const error = await swapBeforeConfirmation(t, b.f, b.input('1', 'vendor/model-1', 'yes'), () => {
+    mkdirSync(b.dest, { recursive: true });
+    writeFileSync(ledger, '別の操作で作成\n');
+  }, { cli, args: ['--menu'], env: b.env });
+  assert.match(error, /既に存在します|保存先が変わった/);
+  assert.equal(readFileSync(ledger, 'utf8'), '別の操作で作成\n');
+  assert.deepEqual(readdirSync(b.dest), ['REPOSITORIES.md']);
+});
+
+test('メニュー 6 の新規は生成台帳を他製品と照合し、プレビュー後に照合結果が変わると書かない', { skip: !orcaPlatform, timeout: 5000 }, async (t) => {
+  const b = bulkFixture(t);
+  const cli = join(zipCopy(b.f.root), 'tools', 'init.mjs');
+  const catalog = join(b.f.root, 'catalog-fixture');
+  const env = { ...b.env, OWC_TEST_CATALOG: catalog, OWC_TEST_PRIVATE: b.f.privateRoot };
+  writeFileSync(join(dirname(cli), 'repositories.mjs'), `
+    import assert from 'node:assert/strict';
+    import { readFileSync } from 'node:fs';
+    export function checkNewBulk({ root, project, documents, repositories }) {
+      assert.equal(root, process.env.OWC_TEST_PRIVATE);
+      assert.equal(project, '架空製品');
+      assert.equal(repositories.length, 1);
+      assert.equal(repositories[0].repoId, 'repo-0');
+      assert.ok(documents[0].includes('vendor/model-1'));
+      assert.ok(documents[1].includes(repositories[0].selector));
+      const current = readFileSync(process.env.OWC_TEST_CATALOG, 'utf8');
+      if (current === '重複') throw new Error('別製品と重複しています。');
+      return { catalog: Buffer.from(current) };
+    }
+  `);
+  const input = b.input('1', 'vendor/model-1', 'yes');
+  writeFileSync(catalog, '重複');
+  const rejected = run(b.f, { cli, args: ['--menu'], env, input });
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /別製品と重複/);
+  assert.doesNotMatch(rejected.stdout, /^プレビュー:|yes と入力/m);
+  assert.deepEqual(readdirSync(b.f.privateRoot), []);
+
+  writeFileSync(catalog, '確認前');
+  const error = await swapBeforeConfirmation(t, b.f, input, () => {
+    writeFileSync(catalog, '確認後');
+  }, { cli, args: ['--menu'], env });
+  assert.match(error, /照合結果が変わった/);
+  assert.deepEqual(readdirSync(b.f.privateRoot), []);
+});
+
+test('メニュー 7 はモデル・Orca 照会なしで復旧差分を表示し、yes の場合だけ保存する', { skip: !orcaPlatform }, (t) => {
+  const b = bulkFixture(t);
+  const { cli, ledger } = bulkPlanFixture(b);
+  const input = `7\n${b.f.privateRoot}\n架空製品\n`;
+  for (const confirm of ['', '\n', 'no\n', 'yes\n']) {
+    const result = run(b.f, { cli, args: ['--menu'], env: b.env, input: input + confirm });
+    assert.equal(result.status, confirm === '' ? 1 : 0, result.stderr);
+    assert.match(result.stdout, /差分: 直近の追加を取り消す[\s\S]*本人専用.*同期.*yes と入力/);
+    assert.doesNotMatch(result.stdout, /^Worker モデル ID:|^Git リポジトリの親フォルダ/m);
+    assert.deepEqual(b.calls(), []);
+    assert.equal(readFileSync(ledger, 'utf8'), confirm === 'yes\n' ? '保存済み\n["復旧","架空製品",null]\n' : '保存済み\n');
+  }
+});
+
+test('実メニューで既存1件を保持して all で11件にし、再実行は無変更、7 で台帳2枚をバイト単位で復旧する', { skip: !orcaPlatform }, (t) => {
+  const b = bulkFixture(t, 11);
+  const distribution = zipCopy(b.f.root);
+  const cli = join(distribution, 'tools', 'init.mjs');
+  const menu = (input) => {
+    const result = run(b.f, { cli, env: b.env, args: ['--menu'], input, timeout: 30000 });
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    return result.stdout;
+  };
+  const documents = ['PROJECT.md', 'REPOSITORIES.md'].map((name) => join(b.dest, name));
+  const [project, repositories] = documents;
+  const readDocuments = () => documents.map((file) => readFileSync(file));
+  assert.match(menu(b.input('1', 'vendor/model-1', 'yes')), /台帳2枚を作成しました/);
+  const originalRows = rows(readFileSync(repositories, 'utf8')).slice(2);
+  assert.equal(originalRows.length, 1);
+  const note = '手書きの製品メモ';
+  const role = '手書きの役割';
+  const crlf = (text) => text.replace(/\r?\n/g, '\r\n');
+  writeFileSync(project, crlf(`${readFileSync(project, 'utf8')}\n${note}\n`));
+  writeFileSync(repositories, crlf(readFileSync(repositories, 'utf8').replace(
+    /^\| `repo-0` .*\| 未確認 \|\r?$/m, (line) => line.replace(/未確認 \|\r?$/, `${role} |`),
+  )));
+  const before = readDocuments();
+  const originalRow = before[1].toString('utf8').split('\r\n').find((line) => line.startsWith('| `repo-0` '));
+  assert.ok(originalRow?.endsWith(`| ${role} |`));
+
+  const preview = menu(b.input('all', 'yes'));
+  assert.match(preview, /プレビュー:[\s\S]*追加を保存しました/);
+  assert.doesNotMatch(preview, /^Worker モデル ID:/m);
+  const after = readDocuments();
+  const updatedRows = rows(after[1].toString('utf8')).slice(2);
+  assert.deepEqual(updatedRows.map(([id, , , path]) => [id, path]),
+    b.worktrees.map(({ repoId, path }) => [`\`${repoId}\``, `\`${path}\``]));
+  assert.equal(updatedRows[0][8], role);
+  const expectedTargets = b.repos.map((path) => `\`${basename(path)}\``).join('、');
+  const targetLine = /^\| 対象 \|[^\r\n]+/m;
+  assert.ok(after[0].includes(`| 対象 | ${expectedTargets} |\r\n`));
+  assert.equal(after[0].toString('utf8').replace(targetLine, ''), before[0].toString('utf8').replace(targetLine, ''));
+  assert.equal(after[1].toString('utf8').replace(/^\| `repo-(?:[1-9]|10)` \|[^\r\n]*\r\n/gm, ''), before[1].toString('utf8'));
+
+  const snapshot = () => readdirSync(b.dest).sort().map((name) => {
+    const path = join(b.dest, name);
+    const { ino, mtimeNs, ctimeNs } = lstatSync(path, { bigint: true });
+    return { name, ino, mtimeNs, ctimeNs, bytes: readFileSync(path) };
+  });
+  const saved = snapshot();
+  const repeat = menu(b.input('all'));
+  assert.match(repeat, /変更はありません。書き込みませんでした/);
+  assert.doesNotMatch(repeat, /yes と入力/);
+  assert.deepEqual(snapshot(), saved);
+  assert.deepEqual(b.calls(), [b.show[0], b.show[0], ...b.show, ...b.show, ...b.show]);
+
+  assert.match(menu(`7\n${b.f.privateRoot}\n架空製品\nyes\n`), /直近の一括追加を復旧しました/);
+  assert.deepEqual(readDocuments(), before);
+  assert.deepEqual(b.calls(), [b.show[0], b.show[0], ...b.show, ...b.show, ...b.show]);
+});
 
 test('確認後の Orca 応答が変化・失敗したら保存せず、生の応答も表示しない', { skip: !orcaPlatform, timeout: 10000 }, async (t) => {
   for (const field of ['repoId', 'selector', 'path', 'environment', 'archived', 'invalid']) {

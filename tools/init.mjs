@@ -1,11 +1,12 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { accessSync, closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { accessSync, closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import runtime from './runtime.cjs';
 import { findGit, gitMinimum, isolatedGitEnv, requireGit } from './git-prerequisite.mjs';
 import { readCatalogIds } from '../dist/catalog.mjs';
@@ -105,9 +106,15 @@ function directoryIdentity(stats, message = '保存先とその親には、リ�
   return `${dev}:${ino}`;
 }
 
-function readRepository(input) {
+function readRepository(input, independent = false) {
+  const ownGit = independent && join(input, '.git');
+  const identitiesBefore = independent && independentIdentities(input, ownGit);
+  if (independent && !identitiesBefore) return undefined;
   const path = directory(unquotePath(input));
-  if (gitRoot(path) !== path) throw new Error('Git 作業ツリーのルートを指定してください。');
+  if (gitRoot(path) !== path) {
+    if (independent) return undefined;
+    throw new Error('Git 作業ツリーのルートを指定してください。');
+  }
   const commonDir = git(path, 'rev-parse', '--git-common-dir');
   const adminDir = git(path, 'rev-parse', '--absolute-git-dir');
   const message = 'Git 管理ディレクトリを確認できません。';
@@ -115,13 +122,27 @@ function readRepository(input) {
   const gitDir = realpath(resolve(path, commonDir));
   const worktreeDir = realpath(adminDir);
   const identities = [path, gitDir, worktreeDir].map((dir) => directoryIdentity(entry(dir), message));
-  return { path, gitDir, worktreeDir, identities, name: basename(path), base: baseBranch(path) };
+  if (independent && (path !== input || gitDir !== ownGit || worktreeDir !== ownGit ||
+      identities[0] !== identitiesBefore[0] || identities[1] !== identitiesBefore[1])) return undefined;
+  const base = baseBranch(path);
+  if (independent && !sameSnapshot(independentIdentities(input, ownGit), identitiesBefore)) return undefined;
+  return { path, gitDir, worktreeDir, identities, name: basename(path), base };
 }
 
-function revalidateRepositories(repositories) {
+const sameSnapshot = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+
+function independentIdentities(path, ownGit) {
+  const worktree = entry(path);
+  if (!worktree?.isDirectory() || worktree.isSymbolicLink() || realpath(path) !== path) return undefined;
+  const admin = entry(ownGit);
+  if (!admin?.isDirectory() || admin.isSymbolicLink() || realpath(ownGit) !== ownGit || entry(join(ownGit, 'commondir'))) return undefined;
+  return [directoryIdentity(worktree), directoryIdentity(admin)];
+}
+
+function revalidateRepositories(repositories, independent = false) {
   for (const { input, snapshot } of repositories) {
     try {
-      if (JSON.stringify(readRepository(input)) === JSON.stringify(snapshot)) continue;
+      if (sameSnapshot(readRepository(input, independent), snapshot)) continue;
     } catch {
       // A resolution or read failure is treated the same as a changed snapshot.
     }
@@ -185,6 +206,86 @@ function planDestination(privateInput, id, repositories) {
   const destination = join(projects, id);
   requireNewDestination(destination);
   return { privateRoot, destination, location, projectsIdentity };
+}
+
+function bulkDestination(privateInput, id) {
+  const location = privateLocation(privateInput);
+  const root = location.canonical;
+  disjoint(root, distribution);
+  const projects = join(root, 'Projects');
+  const projectsEntry = entry(projects);
+  const projectsIdentity = projectsEntry && directoryIdentity(projectsEntry);
+  const destination = join(projects, id);
+  const product = projectsEntry && entry(destination);
+  const productIdentity = product && directoryIdentity(product);
+  outsideGit(destination);
+  return { location, projectsIdentity, productIdentity };
+}
+
+function discoverRepositories(parent, privateRoot) {
+  if (!parent.exists) throw new Error('既存の親フォルダを指定してください。');
+  disjoint(parent.canonical, privateRoot);
+  disjoint(parent.canonical, distribution);
+  outsideGit(parent.canonical);
+  const candidates = [];
+  const names = new Set();
+  const identities = new Set();
+  for (const name of readdirSync(parent.canonical).sort()) {
+    if (!isSafeComponent(name)) continue;
+    const input = join(parent.canonical, name);
+    const snapshot = readRepository(input, true);
+    if (!snapshot) continue;
+    const key = name.normalize('NFKC').toLowerCase();
+    if (names.has(key) || snapshot.identities.some((identity) => identities.has(identity))) {
+      throw new Error('親フォルダ直下に名前または実体を一意に区別できない Git ルートがあるため中止しました。');
+    }
+    names.add(key);
+    for (const identity of snapshot.identities) identities.add(identity);
+    candidates.push({ ...snapshot, input, snapshot });
+  }
+  if (!sameSnapshot(privateLocation(parent.path), parent)) throw new Error('検出中に親フォルダが変わったため中止しました。');
+  return candidates;
+}
+
+function selectRepositories(candidates, answer) {
+  if (answer === 'all') return candidates;
+  if (!/^[1-9]\d*(?:(?: +| *, *)[1-9]\d*)*$/.test(answer)) {
+    throw new Error('all または一覧にある番号を半角数字で入力してください。');
+  }
+  const indexes = answer.match(/\d+/g).map(Number);
+  const selected = new Set(indexes);
+  if (selected.size !== indexes.length || indexes.some((index) => !Number.isSafeInteger(index) || index > candidates.length)) {
+    throw new Error('一覧にある番号を重複なく半角数字で入力してください。');
+  }
+  return candidates.filter((_, i) => selected.has(i + 1));
+}
+
+function cancel() {
+  console.log('中止しました。書き込みませんでした。');
+}
+
+async function confirmBulk(ask) {
+  return await ask('保存先は本人専用で、共有・同期されないローカルフォルダですか？ 確認でき、表示された内容で保存する場合だけ yes と入力してください:') === 'yes';
+}
+
+async function applyExistingPlan(options, ask, checkDestination, revalidateSelection) {
+  const { planBulk, saveBulk, planRestore, saveRestore } = await import('./repositories.mjs');
+  const restoring = !options.repositories;
+  checkDestination();
+  const plan = restoring ? planRestore(options) : planBulk(options);
+  console.log(`プレビュー: ${join(options.root, 'Projects', options.project)}`);
+  for (const line of plan.lines) console.log(line);
+  if (!plan.changed) {
+    console.log('変更はありません。書き込みませんでした。');
+    return;
+  }
+  if (!await confirmBulk(ask)) return cancel();
+  revalidateSelection?.();
+  checkDestination();
+  // The storage layer checks the reviewed plan again against current ledger and task files.
+  if (restoring) saveRestore(options, plan);
+  else saveBulk(options, plan);
+  console.log(restoring ? '直近の一括追加を復旧しました。' : '選択したリポジトリの追加を保存しました。');
 }
 
 const linuxPython = '/usr/bin/python3';
@@ -427,6 +528,8 @@ async function main(args) {
   if (args.length === 1 && args[0] === '--help') {
     console.log(`使い方: node tools/init.mjs [--dry-run] [--orca [--orca-cli <絶対パス>] [--select-model <copilot|codex>]] または --menu / --help
 --menu は初回案内を表示します。他の引数とは併用できません。既定はオフライン手入力です。
+メニューの 6 は親フォルダ直下の独立した Git リポジトリを検出し、選択分だけを Orca で照合して新規作成または既存製品に追加します。
+メニューの 7 は Orca に接続せず、既存製品の直近の一括追加を復旧します。
 Node.js ${runtime.nodeMinimum} 以上の正式版が必要です。台帳操作には Git ${gitMinimum} 以上の正式版も必要です。メニューの 0（終了）と 3（環境診断）は Git 未導入でも選べます。
 通常は非公開ルート、製品 ID、Worker モデル ID、Git ルートを順に入力します。
 非公開ルートは空行でホーム直下の OWC-Private。新規の場合は既存の親の直下を指定してください。
@@ -490,6 +593,8 @@ async function runInitialization(flags, explicitExecutable, modelAgent, menu) {
     return value;
   };
   let menuQuery = false;
+  let bulk = false;
+  let restore = false;
   try {
     if (menu) {
       const choice = await ask(`初回セットアップ（Worker は起動しません）
@@ -498,10 +603,12 @@ async function runInitialization(flags, explicitExecutable, modelAgent, menu) {
   3. 環境診断（CLI のバージョン、Orca の導入済み Skill を照会。保存なし）
   4. Orca 登録照合（モデルは手入力。入力した Git ルートの worktree show のみ）
   5. Orca 登録照合とモデル選択（入力した Git ルートと選んだ Agent のみ照会）
+  6. 親直下の Git を一括検出（製品の新規作成・既存製品への追加）
+  7. 既存製品の直近の一括追加を復旧（Orca 不要）
   0. 終了
 番号（半角数字、空行で 1）:`);
       if (choice === '0') return;
-      if (!['', '1', '2', '3', '4', '5'].includes(choice)) throw new Error('一覧にある番号を半角数字で入力してください。');
+      if (!['', '1', '2', '3', '4', '5', '6', '7'].includes(choice)) throw new Error('一覧にある番号を半角数字で入力してください。');
       dryRun = choice === '2';
       if (choice === '3') {
         const diagnosis = spawnSync(process.execPath, [join(distribution, 'tools', 'doctor.mjs')], {
@@ -515,7 +622,9 @@ async function runInitialization(flags, explicitExecutable, modelAgent, menu) {
         return;
       }
       checkGitPrerequisite();
-      if (choice === '4' || choice === '5') {
+      bulk = choice === '6';
+      restore = choice === '7';
+      if (choice === '4' || choice === '5' || bulk) {
         menuQuery = true;
         flags.add('--orca');
       }
@@ -526,22 +635,60 @@ async function runInitialization(flags, explicitExecutable, modelAgent, menu) {
       }
     }
     const defaultRoot = join(homedir(), 'OWC-Private');
-    const rootAnswer = await ask(`非公開ルート（絶対パス、空行で ${isSafeCell(defaultRoot) ? defaultRoot : 'ホーム直下の OWC-Private'}）:`);
+    const rootAnswer = await ask(bulk || restore ? '非公開ルート（絶対パス、空行で中止）:' :
+      `非公開ルート（絶対パス、空行で ${isSafeCell(defaultRoot) ? defaultRoot : 'ホーム直下の OWC-Private'}）:`);
+    if ((bulk || restore) && rootAnswer === '') return cancel();
     const privateInput = rootAnswer === '' ? defaultRoot : unquotePath(rootAnswer);
     const initialLocation = privateLocation(privateInput);
     const id = await ask('製品 ID:');
+    if ((bulk || restore) && id === '') return cancel();
     if (!isProjectId(id)) throw new Error('製品 ID に使用できない文字、末尾、または予約名があります。');
-    const initialPlan = planDestination(privateInput, id, []);
-    if (JSON.stringify(initialPlan.location) !== JSON.stringify(initialLocation)) {
-      throw new Error('確認中に保存先が変わったため中止しました。');
+    const scope = bulk || restore ? bulkDestination(privateInput, id) : undefined;
+    const existing = Boolean(scope?.productIdentity);
+    const options = { root: initialLocation.canonical, project: id };
+    const destinationChanged = () => new Error('確認中に保存先が変わったため中止しました。');
+    const checkDestination = () => {
+      if (scope && !sameSnapshot(bulkDestination(privateInput, id), scope)) throw destinationChanged();
+    };
+    if (scope && !sameSnapshot(scope.location, initialLocation)) throw destinationChanged();
+    if (restore && !existing) throw new Error('復旧対象の既存製品がありません。非公開ルートと製品 ID を確認してください。');
+    if (bulk || restore) {
+      console.log('競合防止のため、同じ非公開ルート内の他製品の台帳と active タスク票もローカルで照合します。');
+    }
+    if (restore) return await applyExistingPlan(options, ask, checkDestination);
+    const initialPlan = existing ? undefined : planDestination(privateInput, id, []);
+    if (initialPlan && !sameSnapshot(initialPlan.location, initialLocation)) {
+      throw destinationChanged();
+    }
+    let parent;
+    let repositories = [];
+    const revalidate = () => {
+      if (parent && !sameSnapshot(privateLocation(parent.path), parent)) {
+        throw new Error('確認中に親フォルダが変わったため中止しました。');
+      }
+      revalidateRepositories(repositories, bulk);
+    };
+    if (bulk) {
+      const input = await ask('Git リポジトリの親フォルダ（絶対パス、直下のみ検出、空行で中止）:');
+      if (input === '') return cancel();
+      parent = privateLocation(unquotePath(input));
+      const candidates = discoverRepositories(parent, initialLocation.canonical);
+      if (!candidates.length) {
+        console.log('親フォルダ直下に独立した Git リポジトリがありません。');
+        return cancel();
+      }
+      candidates.forEach(({ path }, i) => console.log(`  ${i + 1}. ${path}`));
+      const selection = await ask('対象を all または番号（空白・カンマ区切りで複数可）で明示してください。空行で中止:');
+      if (selection === '') return cancel();
+      repositories = selectRepositories(candidates, selection);
     }
     let model;
-    if (!modelAgent) {
+    if (!modelAgent && !existing) {
       model = await ask('Worker モデル ID:');
+      if (bulk && model === '') return cancel();
       if (!isModelId(model)) throw new Error('Worker の明示的なモデル ID を指定してください。auto・既定値・例示値は使用できません。');
     }
-    const repositories = [];
-    for (;;) {
+    while (!bulk) {
       const input = await ask('既存の Git ルート（絶対パス、1行に1件、空行で終了）:');
       if (input === '') break;
       const snapshot = readRepository(input);
@@ -554,26 +701,49 @@ async function runInitialization(flags, explicitExecutable, modelAgent, menu) {
       repositories.push({ ...snapshot, input, snapshot });
     }
     if (!repositories.length) throw new Error('Git ルートを1件以上指定してください。');
-    const plan = planDestination(privateInput, id, repositories);
-    if (JSON.stringify(plan) !== JSON.stringify(initialPlan)) {
-      throw new Error('確認中に保存先が変わったため中止しました。');
+    checkDestination();
+    const plan = existing ? undefined : planDestination(privateInput, id, repositories);
+    if (!sameSnapshot(plan, initialPlan)) {
+      throw destinationChanged();
     }
     let executable;
     if (flags.has('--orca')) {
+      if (bulk) revalidate();
       const path = explicitExecutable ?? orcaExecutable();
       executable = { path, identity: orcaExecutableIdentity(path) };
-      if (menu) console.log(modelAgent
+      if (menu) console.log(bulk ? '選択した Git ルートだけを worktree show で照合します。' : modelAgent
         ? `入力した Git ルートを worktree show で照合し、agent models --agent ${modelAgent} で共通モデルを照会します。`
         : '入力した Git ルートだけを worktree show で照合します。');
       checkOrcaRepositories(repositories, executable);
       if (modelAgent) model = await selectOrcaModel(repositories, executable, modelAgent, ask);
       menuQuery = false;
     }
+    const revalidateSelection = () => {
+      revalidate();
+      if (executable) {
+        checkOrcaRepositories(repositories, executable, true);
+        // An Orca lookup can take time; check the local inputs again before writing.
+        revalidate();
+      }
+    };
+    if (existing) {
+      revalidate();
+      return await applyExistingPlan({ ...options, repositories }, ask, checkDestination, revalidateSelection);
+    }
     const { privateRoot, destination } = plan;
     const templates = filenames.map((name) => readFileSync(join(distribution, 'templates', 'workspace', name)));
     const version = distributionVersion(templates);
     const documents = [fillProject(templates[0].toString('utf8'), { privateRoot, destination, id, model, version, repositories }),
       fillRepositories(templates[1].toString('utf8'), repositories)];
+    let checkNew;
+    let reviewed;
+    if (bulk) {
+      const { checkNewBulk } = await import('./repositories.mjs');
+      checkNew = () => checkNewBulk({ root: privateRoot, project: id, repositories, documents });
+      checkDestination();
+      revalidate();
+      reviewed = checkNew();
+    }
     console.log(`プレビュー: ${destination}`);
     if (dryRun) {
       for (const [index, name] of filenames.entries()) console.log(`\n--- ${name} ---\n${documents[index]}`);
@@ -586,19 +756,14 @@ async function runInitialization(flags, explicitExecutable, modelAgent, menu) {
       const orca = repoId ? `、repo ID: ${repoId}、セレクター: ${selector}` : '';
       console.log(`  Git: ${path}（ベース: ${base ?? '未確認'}${orca}）`);
     }
-    if (await ask('台帳を作成しますか？ 作成する場合は yes と入力してください:') !== 'yes') {
-      console.log('中止しました。書き込みませんでした。');
-      return;
-    }
-    revalidateRepositories(repositories);
-    if (executable) {
-      checkOrcaRepositories(repositories, executable, true);
-      // An Orca lookup can take time; check the local inputs again before writing.
-      revalidateRepositories(repositories);
-    }
+    if (bulk ? !await confirmBulk(ask) : await ask('台帳を作成しますか？ 作成する場合は yes と入力してください:') !== 'yes') return cancel();
+    revalidateSelection();
     const current = planDestination(privateInput, id, repositories);
-    if (JSON.stringify(current) !== JSON.stringify(plan)) {
-      throw new Error('確認中に保存先が変わったため中止しました。');
+    if (!sameSnapshot(current, plan)) {
+      throw destinationChanged();
+    }
+    if (checkNew && !isDeepStrictEqual(checkNew(), reviewed)) {
+      throw new Error('確認中に他製品の台帳・タスク票などの照合結果が変わったため中止しました。');
     }
     writeDocuments(plan, id, documents);
     console.log('台帳2枚を作成しました。');
