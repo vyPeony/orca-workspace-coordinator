@@ -23,12 +23,19 @@ const gitFlags = ['--no-optional-locks', '-c', 'core.fsmonitor=false'];
 let gitExecutable;
 
 function git(path, ...args) {
+  return runGit(path, args);
+}
+
+function runGit(path, args, missingStatus) {
   try {
     return execFileSync(gitExecutable, [...gitFlags, '-C', path, ...args], {
       env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     }).replace(/\r?\n$/, '');
   } catch (error) {
     if (error.code === 'ENOENT') throw new Error('Git が見つかりません。');
+    if (missingStatus !== undefined && error.status !== missingStatus) {
+      throw new Error('Git のベースブランチを確認できません。');
+    }
     return undefined;
   }
 }
@@ -40,10 +47,10 @@ function gitRoot(path) {
 
 function baseBranch(path) {
   const prefix = 'refs/remotes/origin/';
-  const ref = git(path, 'symbolic-ref', '--quiet', `${prefix}HEAD`);
+  const ref = runGit(path, ['symbolic-ref', '--quiet', `${prefix}HEAD`], 1);
   if (!ref?.startsWith(prefix) || ref === `${prefix}HEAD`) return undefined;
   const name = ref.slice(prefix.length);
-  if (isSafeCell(name) && git(path, 'show-ref', '--verify', '--quiet', '--', ref) !== undefined) return name;
+  if (isSafeCell(name) && runGit(path, ['show-ref', '--verify', '--quiet', '--', ref], 1) !== undefined) return name;
   return undefined;
 }
 
@@ -89,12 +96,36 @@ function disjoint(left, right) {
   }
 }
 
-function directoryIdentity(stats) {
+function directoryIdentity(stats, message = '保存先とその親には、リンクではない実ディレクトリを指定してください。') {
   if (!stats?.isDirectory() || stats.isSymbolicLink()) {
-    throw new Error('保存先とその親には、リンクではない実ディレクトリを指定してください。');
+    throw new Error(message);
   }
   const { dev, ino } = stats;
   return `${dev}:${ino}`;
+}
+
+function readRepository(input) {
+  const path = directory(unquotePath(input));
+  if (gitRoot(path) !== path) throw new Error('Git 作業ツリーのルートを指定してください。');
+  const commonDir = git(path, 'rev-parse', '--git-common-dir');
+  const adminDir = git(path, 'rev-parse', '--absolute-git-dir');
+  const message = 'Git 管理ディレクトリを確認できません。';
+  if (!commonDir || !adminDir) throw new Error(message);
+  const gitDir = realpath(resolve(path, commonDir));
+  const worktreeDir = realpath(adminDir);
+  const identities = [path, gitDir, worktreeDir].map((dir) => directoryIdentity(entry(dir), message));
+  return { path, gitDir, worktreeDir, identities, name: basename(path), base: baseBranch(path) };
+}
+
+function revalidateRepositories(repositories) {
+  for (const { input, snapshot } of repositories) {
+    try {
+      if (JSON.stringify(readRepository(input)) === JSON.stringify(snapshot)) continue;
+    } catch {
+      // A resolution or read failure is treated the same as a changed snapshot.
+    }
+    throw new Error('確認中に Git の対象またはベースブランチが変わったか、再確認できなかったため中止しました。初期化を再実行し、プレビューを確認してください。');
+  }
 }
 
 function privateLocation(input) {
@@ -140,9 +171,10 @@ function planDestination(privateInput, id, repositories) {
   const location = privateLocation(privateInput);
   const { canonical: privateRoot } = location;
   disjoint(privateRoot, distribution);
-  for (const { path, gitDir } of repositories) {
+  for (const { path, gitDir, worktreeDir } of repositories) {
     disjoint(privateRoot, path);
     disjoint(privateRoot, gitDir);
+    disjoint(privateRoot, worktreeDir);
   }
 
   const projects = join(privateRoot, 'Projects');
@@ -289,15 +321,23 @@ function orcaExecutable() {
   throw new Error(`信頼できる PATH に実行可能な ${name} を指定してください。シェルのラッパーは自動選択しません。${explicit}--orca を外して再実行できます。`);
 }
 
-function orcaJson(executable, args) {
-  const output = execFileSync(executable, args, {
+function orcaExecutableIdentity(path) {
+  const stats = entry(path);
+  if (!stats?.isFile() || realpath(path) !== path) throw new Error('Orca の実行ファイルを確認できません。');
+  return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
+}
+
+function orcaJson({ path, identity }, args) {
+  if (orcaExecutableIdentity(path) !== identity) throw new Error('Orca の実行ファイルが変わりました。');
+  const output = execFileSync(path, args, {
     shell: false, windowsHide: true, timeout: 3000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  if (orcaExecutableIdentity(path) !== identity) throw new Error('Orca の実行ファイルが変わりました。');
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(output));
 }
 
-function fillOrcaRepositories(repositories, executable) {
+function checkOrcaRepositories(repositories, executable, revalidate = false) {
   const repoIds = new Set();
   const selectors = new Set();
   for (const repository of repositories) {
@@ -313,11 +353,15 @@ function fillOrcaRepositories(repositories, executable) {
           address?.environment !== 'local' || typeof repoId !== 'string' || !isSafeCell(repoId) ||
           !/^[a-z0-9][a-z0-9._:@+-]{0,255}$/i.test(repoId) || typeof selector !== 'string' || !isSafeCell(selector) ||
           !/^identity:wt2:local:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*$/.test(selector) ||
-          repoIds.has(repoId) || selectors.has(selector)) throw new Error();
+          repoIds.has(repoId) || selectors.has(selector) ||
+          (revalidate && (repository.repoId !== repoId || repository.selector !== selector))) throw new Error();
       repoIds.add(repoId);
       selectors.add(selector);
-      Object.assign(repository, { repoId, selector });
+      if (!revalidate) Object.assign(repository, { repoId, selector });
     } catch {
+      if (revalidate) {
+        throw new Error('確認中に Orca の照会先または登録情報が変わったか、再確認できなかったため中止しました。初期化を再実行し、プレビューを確認してください。');
+      }
       throw new Error(`Orca で指定のローカル Git ルートを照合できませんでした: ${repository.path}。登録先を確認するか、--orca を外して再実行してください。`);
     }
   }
@@ -373,10 +417,10 @@ Node.js ${runtime.nodeMinimum} 以上の正式版が必要です。台帳操作�
 非公開ルートは空行でホーム直下の OWC-Private。新規の場合は既存の親の直下を指定してください。
 Git ルートは1行に1件入力し、空行で終了します。パスはローカルの絶対パスを指定してください。
 パスを囲む二重引用符はそのまま貼り付けられます。
-プレビューの後に yes と入力すると、非公開ルートの Projects 配下に台帳2枚を新規作成します。
+プレビューの後に yes と入力すると、入力した Git ルートと保存先を再確認し、非公開ルートの Projects 配下に台帳2枚を新規作成します。
 --dry-run は台帳の全文を表示するだけで、書き込みません。既存の製品フォルダは上書きしません。
 保存は Windows または Linux に対応します。Linux では /usr/bin/python3 と renameat2(RENAME_NOREPLACE) に対応した環境が必要です。
---orca は入力した Git ルートだけをローカル Orca に照会し、repo ID とセレクターを確認します。--dry-run と併用できます。
+--orca は入力した Git ルートだけをローカル Orca に照会し、repo ID とセレクターを確認します。yes の後に同じ CLI で再照会します。--dry-run と併用できます。
 --orca-cli <絶対パス> は Linux 専用。--orca と併用し、信頼できる orca-ide を明示します。Windows は PATH 上の orca.exe のみです。
 --select-model <copilot|codex> は --orca と併用します。モデル ID の手入力を省き、Git ルート照合後に共通の候補を番号で選びます。既定値はありません。
 メニューを使わない場合、--orca を付けなければ Orca に接続せず、--select-model を付けなければモデル一覧を照会しません。設定は変更しません。`);
@@ -474,29 +518,28 @@ Git ルートは1行に1件入力し、空行で終了します。パスはロ�
     for (;;) {
       const input = await ask('既存の Git ルート（絶対パス、1行に1件、空行で終了）:');
       if (input === '') break;
-      const path = directory(unquotePath(input));
-      if (gitRoot(path) !== path) throw new Error('Git 作業ツリーのルートを指定してください。');
+      const snapshot = readRepository(input);
+      const { path, gitDir } = snapshot;
       disjoint(distribution, path);
-      const commonDir = git(path, 'rev-parse', '--git-common-dir');
-      if (!commonDir) throw new Error('Git 管理ディレクトリを確認できません。');
-      const gitDir = realpath(resolve(path, commonDir));
       for (const repository of repositories) {
         if (relative(repository.gitDir, gitDir) === '') throw new Error('同じ Git リポジトリを複数回指定できません。');
         disjoint(repository.path, path);
       }
-      repositories.push({ path, gitDir, name: basename(path), base: baseBranch(path) });
+      repositories.push({ ...snapshot, input, snapshot });
     }
     if (!repositories.length) throw new Error('Git ルートを1件以上指定してください。');
     const plan = planDestination(privateInput, id, repositories);
     if (JSON.stringify(plan) !== JSON.stringify(initialPlan)) {
       throw new Error('確認中に保存先が変わったため中止しました。');
     }
+    let executable;
     if (flags.has('--orca')) {
-      const executable = explicitExecutable ?? orcaExecutable();
+      const path = explicitExecutable ?? orcaExecutable();
+      executable = { path, identity: orcaExecutableIdentity(path) };
       if (menu) console.log(modelAgent
         ? `入力した Git ルートを worktree show で照合し、agent models --agent ${modelAgent} で共通モデルを照会します。`
         : '入力した Git ルートだけを worktree show で照合します。');
-      fillOrcaRepositories(repositories, executable);
+      checkOrcaRepositories(repositories, executable);
       if (modelAgent) model = await selectOrcaModel(repositories, executable, modelAgent, ask);
       menuQuery = false;
     }
@@ -520,6 +563,12 @@ Git ルートは1行に1件入力し、空行で終了します。パスはロ�
     if (await ask('台帳を作成しますか？ 作成する場合は yes と入力してください:') !== 'yes') {
       console.log('中止しました。書き込みませんでした。');
       return;
+    }
+    revalidateRepositories(repositories);
+    if (executable) {
+      checkOrcaRepositories(repositories, executable, true);
+      // An Orca lookup can take time; check the local inputs again before writing.
+      revalidateRepositories(repositories);
     }
     const current = planDestination(privateInput, id, repositories);
     if (JSON.stringify(current) !== JSON.stringify(plan)) {

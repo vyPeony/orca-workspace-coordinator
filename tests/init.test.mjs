@@ -257,14 +257,14 @@ function orcaFixture(f) {
   const preload = join(f.root, 'orca-fixture.cjs');
   const calls = join(f.root, 'orca-calls');
   writeFileSync(preload, `
-    const { appendFileSync, writeSync } = require('node:fs');
+    const { appendFileSync, readFileSync, writeSync } = require('node:fs');
     const { basename } = require('node:path');
     const args = process.argv.slice(1);
     if (basename(args[0]) !== 'init.mjs') {
       args[0] = basename(args[0]);
       appendFileSync(process.env.OWC_TEST_CALLS, JSON.stringify(args) + '\\n');
       if (process.env.OWC_TEST_HANG) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000);
-      const response = process.env.OWC_TEST_RESPONSES
+      const response = process.env.OWC_TEST_RESPONSE_FILE ? readFileSync(process.env.OWC_TEST_RESPONSE_FILE, 'utf8') : process.env.OWC_TEST_RESPONSES
         ? JSON.parse(process.env.OWC_TEST_RESPONSES)[args[0] === 'agent' ? args[5] : args[3]] : process.env.OWC_TEST_RESPONSE;
       writeSync(1, process.env.OWC_TEST_FLOOD ? 'x'.repeat(2 * 1024 * 1024) : response);
       writeSync(2, '非公開の生出力');
@@ -353,6 +353,7 @@ test('--menu の番号 4 はモデル手入力後に指定した Git ルート�
   assert.equal(declined.status, 0, declined.stderr);
   assert.deepEqual(readdirSync(f.privateRoot), []);
   assert.deepEqual(calls(), [show]);
+  writeFileSync(fake.calls, '');
 
   const accepted = run(f, { args: ['--menu'], env, input: `4\n${answers(f)}` });
   assert.equal(accepted.status, 0, accepted.stderr);
@@ -403,7 +404,7 @@ test('--menu の番号 5 は指定した Agent と Git ルートに限って照�
     const listing = s.catalog(['vendor/model-a']);
     const result = s.select([listing, listing], `5\n${number}\n${s.input('1', 'yes')}`, { args: ['--menu'] });
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(s.calls(), [...s.showCalls, ...s.modelCalls]);
+    assert.deepEqual(s.calls(), [...s.showCalls, ...s.modelCalls, ...s.showCalls]);
     assert.match(result.stdout, new RegExp(`worktree show.*agent models --agent ${agent}`));
     assert.doesNotMatch(result.stdout, /Worker モデル ID:\n/);
     const project = readFileSync(join(s.f.privateRoot, 'Projects', '架空製品', 'PROJECT.md'), 'utf8');
@@ -430,7 +431,7 @@ test('--select-model は照合後に単体照会し、先頭一覧順の共通 I
     s.catalog(['vendor/model-a', 'vendor/auto', 'vendor/model-z', 'unsafe|id', 'second-only']),
   ], s.input('2', 'yes'));
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(s.calls(), [...s.showCalls, ...s.modelCalls]);
+  assert.deepEqual(s.calls(), [...s.showCalls, ...s.modelCalls, ...s.showCalls]);
   assert.deepEqual(result.stdout.match(/^\s*[12]\. vendor\/model-\w$/gm)?.map((line) => line.trim()), ['1. vendor/model-z', '2. vendor/model-a']);
   assert.doesNotMatch(result.stdout + result.stderr, /first-only|second-only|vendor\/auto|unsafe\|id|非公開の(?:生出力|応答ラベル)/);
   const project = readFileSync(join(s.f.privateRoot, 'Projects', '架空製品', 'PROJECT.md'), 'utf8');
@@ -539,12 +540,17 @@ test('--orca は指定パスだけを照会し、repo ID と正確なセレク�
   const dest = join(f.privateRoot, 'Projects', '架空製品');
   const saved = rows(readFileSync(join(dest, 'REPOSITORIES.md'), 'utf8'))[2];
   assert.deepEqual(saved.slice(0, 7), ['`fixture-repo`', '未確認', '`架空 Repo`', `\`${f.repo}\``, '未確認', 'local', `\`${worktree.address.worktree}\``]);
-  assert.deepEqual(readFileSync(fake.calls, 'utf8').trim().split('\n').map(JSON.parse),
-    Array.from({ length: 2 }, () => ['worktree', 'show', '--worktree', `path:${f.repo}`, '--json']));
+  const calls = () => readFileSync(fake.calls, 'utf8').trim().split('\n').map(JSON.parse);
+  const show = ['worktree', 'show', '--worktree', `path:${f.repo}`, '--json'];
+  assert.deepEqual(calls(), [show, show, show]);
   assert.doesNotMatch(dryRun.stdout + dryRun.stderr + result.stdout + result.stderr, /非公開の生出力|ignore-this|fixture-repo::/);
-  const offline = run(f, { input: answers(f, { id: 'Offline' }), env, args: ['--dry-run'] });
+  const cancel = run(f, { input: answers(f, { id: 'Cancel', confirm: 'no' }), env, args: ['--orca'] });
+  assert.equal(cancel.status, 0, cancel.stderr);
+  assert.match(cancel.stdout, /中止しました/);
+  assert.deepEqual(calls(), [show, show, show, show]);
+  const offline = run(f, { input: answers(f, { id: 'Offline' }), env });
   assert.equal(offline.status, 0, offline.stderr);
-  assert.equal(readFileSync(fake.calls, 'utf8').trim().split('\n').length, 2);
+  assert.deepEqual(calls(), [show, show, show, show]);
 });
 
 test('--orca は不一致や不正な応答で止まり、生出力を表示しない', { skip: !orcaPlatform }, (t) => {
@@ -850,27 +856,155 @@ test('パスの違う同一リポジトリの Worktree を重複登録しない'
   assert.deepEqual(readdirSync(f.privateRoot), []);
 });
 
-async function swapBeforeConfirmation(t, f, input, swap) {
-  const child = spawn(process.execPath, [join(source, 'tools', 'init.mjs')], {
-    cwd: f.root, env: { ...process.env, HOME: f.root, USERPROFILE: f.root },
+async function swapBeforeConfirmation(t, f, input, swap, { args = [], env = {} } = {}) {
+  const child = spawn(process.execPath, [join(source, 'tools', 'init.mjs'), ...args], {
+    cwd: f.root, env: { ...process.env, ...env, HOME: f.root, USERPROFILE: f.root },
   });
   t.after(() => child.kill());
   let output = '';
   let errors = '';
   child.stderr.setEncoding('utf8').on('data', (chunk) => { errors += chunk; });
-  child.stdout.setEncoding('utf8').on('data', (chunk) => {
-    output += chunk;
-    if (!child.stdin.writableEnded && output.includes('yes と入力')) {
-      swap();
-      child.stdin.end('yes\n');
-    }
+  const confirmation = new Promise((ready) => {
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      output += chunk;
+      if (output.includes('yes と入力')) ready();
+    });
   });
+  const closed = once(child, 'close');
   child.stdin.write(input.slice(0, -'yes\n'.length));
-  const [status] = await once(child, 'close');
+  const early = await Promise.race([confirmation, closed]);
+  assert.equal(early, undefined, errors);
+  swap();
+  child.stdin.end('yes\n');
+  const [status] = await closed;
   assert.match(output, /プレビュー[\s\S]*yes と入力/);
-  assert.notEqual(status, 0);
+  assert.equal(status, 1, errors);
   return errors;
 }
+
+const gitChanged = /Git.*(?:変わった|再確認できなかった).*再実行.*確認/;
+const orcaChanged = /Orca.*(?:変わった|再確認できなかった).*再実行.*確認/;
+
+test('確認後の Orca 応答が変化・失敗したら保存せず、生の応答も表示しない', { skip: !orcaPlatform, timeout: 10000 }, async (t) => {
+  for (const field of ['repoId', 'selector', 'path', 'environment', 'archived', 'invalid']) {
+    await t.test(field, async (t) => {
+      const f = fixture(t);
+      const fake = orcaFixture(f);
+      const responseFile = join(f.root, 'orca-response');
+      const valid = orcaWorktree(f.repo);
+      const response = (worktree) => JSON.stringify({ ok: true, result: { worktree } });
+      const changes = {
+        repoId: { repoId: 'replacement-repo' },
+        selector: { address: { ...valid.address, worktree: 'identity:wt2:local:cmVwbGFjZWQ' } },
+        path: { path: join(f.root, 'Other') },
+        environment: { address: { ...valid.address, environment: 'remote' } },
+        archived: { isArchived: true },
+      };
+      writeFileSync(responseFile, response(valid));
+      const errors = await swapBeforeConfirmation(t, f, answers(f), () => {
+        writeFileSync(responseFile, field === 'invalid' ? '架空の応答エラー' : response({ ...valid, ...changes[field] }));
+      }, { args: ['--orca'], env: { ...fake.env, OWC_TEST_RESPONSE_FILE: responseFile } });
+      assert.match(errors, orcaChanged);
+      assert.doesNotMatch(errors, /非公開の生出力|架空の応答エラー|replacement-repo|cmVwbGFjZWQ/);
+      assert.deepEqual(readFileSync(fake.calls, 'utf8').trim().split('\n').map(JSON.parse),
+        Array.from({ length: 2 }, () => ['worktree', 'show', '--worktree', `path:${f.repo}`, '--json']));
+      assert.deepEqual(readdirSync(f.privateRoot), []);
+    });
+  }
+});
+
+test('確認後に同じパスの Orca 実行ファイルが交換されたら起動せず保存しない', { skip: process.platform !== 'linux', timeout: 5000 }, async (t) => {
+  const f = fixture(t);
+  const bin = join(f.root, 'Bin');
+  const launcher = join(bin, 'orca-ide');
+  const calls = join(f.root, 'explicit-calls');
+  mkdirSync(bin);
+  const script = '#!/bin/sh\nprintf "called\\n" >> "$OWC_TEST_CALLS"\nprintf "%s\\n" "$OWC_TEST_RESPONSE"\n';
+  writeFileSync(launcher, script, { mode: 0o700 });
+  const errors = await swapBeforeConfirmation(t, f, answers(f), () => {
+    renameSync(launcher, join(bin, 'old'));
+    writeFileSync(launcher, script, { mode: 0o700 });
+  }, { args: ['--orca', '--orca-cli', launcher], env: {
+    OWC_TEST_CALLS: calls, OWC_TEST_RESPONSE: JSON.stringify({ ok: true, result: { worktree: orcaWorktree(f.repo) } }),
+  } });
+  assert.match(errors, orcaChanged);
+  assert.equal(readFileSync(calls, 'utf8'), 'called\n');
+  assert.deepEqual(readdirSync(f.privateRoot), []);
+});
+
+test('確認後は元の入力リンクを解決し直し、別の Git ルートを指したら保存しない', { timeout: 5000 }, async (t) => {
+  const f = fixture(t);
+  const alias = join(f.root, 'Repo alias');
+  const second = join(f.root, 'Second');
+  mkdirSync(second);
+  git(second, 'init', '--quiet');
+  symlinkSync(f.repo, alias, 'junction');
+  const errors = await swapBeforeConfirmation(t, f, answers(f, { repos: [`"${alias}"`] }), () => {
+    rmSync(alias);
+    symlinkSync(second, alias, 'junction');
+  });
+  assert.match(errors, gitChanged);
+  assert.deepEqual(readdirSync(f.privateRoot), []);
+});
+
+test('確認後に Git ルートを解決できなければ非公開ルートも作らない', { timeout: 5000 }, async (t) => {
+  const f = fixture(t);
+  const privateRoot = join(f.root, '新規 領域');
+  const errors = await swapBeforeConfirmation(t, f, answers(f, { privateRoot }), () => {
+    renameSync(f.repo, join(f.root, 'Old Repo'));
+  });
+  assert.match(errors, gitChanged);
+  assert.throws(() => lstatSync(privateRoot), { code: 'ENOENT' });
+});
+
+test('同じパスの Git ルートまたは共通管理ディレクトリが交換されたら保存しない', { timeout: 10000 }, async (t) => {
+  for (const target of ['root', 'common']) {
+    await t.test(target, async (t) => {
+      const f = fixture(t);
+      const errors = await swapBeforeConfirmation(t, f, answers(f), () => {
+        const old = join(f.root, 'Old');
+        if (target === 'root') {
+          renameSync(f.repo, old);
+          mkdirSync(f.repo);
+          renameSync(join(old, '.git'), join(f.repo, '.git'));
+        } else {
+          const common = join(f.repo, '.git');
+          renameSync(common, old);
+          cpSync(old, common, { recursive: true });
+        }
+      });
+      assert.match(errors, gitChanged);
+      assert.deepEqual(readdirSync(f.privateRoot), []);
+    });
+  }
+});
+
+test('同じパスのリンク済み Worktree 管理ディレクトリが交換されたら保存しない', { timeout: 5000 }, async (t) => {
+  const f = fixture(t);
+  seedCommit(f.repo);
+  const worktree = join(f.root, 'Linked Worktree');
+  git(f.repo, 'worktree', 'add', '--quiet', '--detach', worktree);
+  const admin = git(worktree, 'rev-parse', '--absolute-git-dir');
+  const errors = await swapBeforeConfirmation(t, f, answers(f, { repos: [worktree] }), () => {
+    const old = join(f.root, 'Old Admin');
+    renameSync(admin, old);
+    cpSync(old, admin, { recursive: true });
+  });
+  assert.match(errors, gitChanged);
+  assert.deepEqual(readdirSync(f.privateRoot), []);
+});
+
+test('確認前に origin/HEAD のベース候補が変わったら保存しない', { timeout: 5000 }, async (t) => {
+  const f = fixture(t);
+  const commit = seedCommit(f.repo);
+  for (const branch of ['trunk', 'other']) git(f.repo, 'update-ref', `refs/remotes/origin/${branch}`, commit);
+  git(f.repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+  const errors = await swapBeforeConfirmation(t, f, answers(f), () => {
+    git(f.repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/other');
+  });
+  assert.match(errors, gitChanged);
+  assert.deepEqual(readdirSync(f.privateRoot), []);
+});
 
 test('プレビューを待ち、確認前に同じ場所の Projects が交換されていたら書かない', { timeout: 5000 }, async (t) => {
   const f = fixture(t);
