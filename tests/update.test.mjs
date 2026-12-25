@@ -558,6 +558,110 @@ test('ロック導入前の版へもオフラインで一度だけ巻き戻し�
   assert.ok(existsSync(join(f.repo, lockModule)));
 });
 
+test('取得期限で Git と子孫を停止し、巻き戻し状態を保って再試行できる', { skip: process.platform === 'win32' }, (t) => {
+  const f = fixture(t);
+  put(f.source, 'README.md', '二版\n');
+  f.publish();
+  f.run();
+  f.run('--rollback');
+  put(f.source, 'README.md', '三版\n');
+  const latest = f.publish();
+  const state = () => [f.head(), f.branch(), git(f.repo, 'for-each-ref', refs, 'refs/heads/main', 'refs/remotes/origin/main')];
+  const before = state();
+  const bin = join(f.root, 'bin');
+  const ready = join(f.root, 'pids');
+  const script = join(f.root, 'fetch.cjs');
+  const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  put(bin, 'git', `#!/bin/sh
+for arg do
+  if [ "$arg" = fetch ]; then exec "$FIXTURE_NODE" "$FIXTURE_FETCH"; fi
+done
+exec "$FIXTURE_GIT" "$@"
+`);
+  chmodSync(join(bin, 'git'), 0o755);
+  put(f.root, 'fetch.cjs', `
+const { spawn } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+if (process.argv[2] === 'grandchild') {
+  writeFileSync(process.env.FIXTURE_READY, process.ppid + ' ' + process.pid);
+  process.on('SIGTERM', () => {});
+  setTimeout(() => {}, 6000);
+} else {
+  console.error('架空の生ログ', process.cwd());
+  spawn(process.execPath, [__filename, 'grandchild'], { stdio: 'ignore' }).unref();
+  process.on('SIGTERM', () => {});
+  setTimeout(() => process.exit(1), 4500);
+}
+`);
+  const env = { PATH: `${bin}:${process.env.PATH}`, FIXTURE_NODE: process.execPath, FIXTURE_FETCH: script,
+    FIXTURE_GIT: realGit, FIXTURE_READY: ready };
+  const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  const pids = () => readFileSync(ready, 'utf8').split(' ').map(Number);
+  const running = (pid) => {
+    try {
+      process.kill(pid, 0);
+      // Linux のコンテナでは PID 1 が停止済みの孤児をすぐ回収しないことがある。
+      const stat = `/proc/${pid}/stat`;
+      return process.platform !== 'linux' || (existsSync(stat) && !/\) Z /.test(readFileSync(stat, 'utf8')));
+    } catch (error) {
+      if (['ESRCH', 'ENOENT'].includes(error.code)) return false;
+      throw error;
+    }
+  };
+  Object.assign(process.env, env);
+  const start = performance.now();
+  try {
+    assert.throws(() => runUpdate([], { cwd: f.repo, repoUrl: f.origin, fetchTimeoutMs: 1500, output: assert.fail }), (error) => {
+      assert.match(error.message, /タイムアウト.*再試行/);
+      assert.doesNotMatch(error.message, /架空の生ログ|配布 更新-/);
+      return true;
+    });
+    assert.ok(performance.now() - start < 4000, '取得の自然終了より先に戻る');
+    for (const pid of pids()) assert.equal(running(pid), false, 'Git と子プロセスは終了済み');
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    if (existsSync(ready)) for (const pid of pids()) if (running(pid)) process.kill(pid, 'SIGKILL');
+  }
+  assert.deepEqual(state(), before);
+  f.run();
+  assert.equal(f.head(), latest);
+  assert.equal(f.branch(), 'main');
+});
+
+test('取得失敗は生ログや配布先を出さず、接続回復後の再試行を案内する', (t) => {
+  const f = fixture(t);
+  put(f.source, 'README.md', '二版\n');
+  const latest = f.publish();
+  const offline = `${f.origin}.offline`;
+  renameSync(f.origin, offline);
+  assert.throws(() => f.run('--check'), (error) => {
+    assert.match(error.message, /取得に失敗.*接続.*再試行/);
+    assert.doesNotMatch(error.message, /タイムアウト|配布 更新-|origin\.git|fatal:/);
+    return true;
+  });
+  assert.deepEqual(f.logs, []);
+  assert.equal(f.head(), f.old);
+  assert.equal(git(f.repo, 'rev-parse', 'origin/main'), f.old);
+  assert.equal(git(f.repo, 'for-each-ref', refs), '');
+  renameSync(offline, f.origin);
+  f.run();
+  assert.equal(f.head(), latest);
+});
+
+test('未対応設定は通信失敗とは区別し、取得前に拒否する', (t) => {
+  const f = fixture(t);
+  git(f.repo, 'config', 'remote.origin.proxy', 'fixture-private-value');
+  assert.throws(() => f.run(), (error) => {
+    assert.match(error.message, /未対応のローカル Git 設定/);
+    assert.doesNotMatch(error.message, /fixture-private-value|再試行/);
+    return true;
+  });
+  assert.ok(!existsSync(join(f.repo, '.git', 'FETCH_HEAD')));
+});
+
 test('新版なしで main に復帰した後は同じ更新を再度巻き戻せない', (t) => {
   const f = fixture(t);
   put(f.source, 'README.md', '二版\n');

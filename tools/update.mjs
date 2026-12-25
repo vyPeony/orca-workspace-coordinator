@@ -72,8 +72,39 @@ function writeJournal(dotGit, text) {
   renameSync(pending, path);
 }
 
-// repoUrl は隔離済みのローカル Git fixture 専用。CLI の URL は引数・環境変数から受け取らない。
-export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, output = console.log } = {}) {
+const FETCH_TIMEOUT_MS = 60_000;
+
+// 同期 API からも、別の Node プロセスで Git の実 PID と期限を管理する。
+// 配布済みの単一ファイルで動くよう、監視処理はこのファイルに含める。
+function watchFetch() {
+  const { spawn, spawnSync } = require('node:child_process');
+  const { join } = require('node:path');
+  const [limit, executable, ...args] = process.argv.slice(1);
+  const windows = process.platform === 'win32';
+  if (windows && !process.env.SystemRoot) { process.exitCode = 126; return; }
+  const git = spawn(executable, args, { detached: !windows, windowsHide: true, stdio: 'ignore' });
+  const timer = setTimeout(() => {
+    let stopped = true;
+    if (windows) {
+      const taskkill = join(process.env.SystemRoot, 'System32', 'taskkill.exe');
+      const result = spawnSync(taskkill, ['/PID', String(git.pid), '/T', '/F'],
+        { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+      stopped = result.status === 0;
+    } else {
+      try { process.kill(-git.pid, 'SIGKILL'); }
+      catch (error) { stopped = error.code === 'ESRCH'; }
+    }
+    process.exitCode = stopped ? 124 : 126;
+    if (!stopped) git.kill('SIGKILL');
+    // 停止を確認できない場合は再試行を案内しない。
+    setTimeout(() => { process.exitCode = 126; git.unref(); }, 1000).unref();
+  }, Number(limit));
+  git.once('error', () => { clearTimeout(timer); process.exitCode ??= 127; });
+  git.once('exit', (status) => { clearTimeout(timer); process.exitCode ??= status === 0 ? 0 : 1; });
+}
+
+// repoUrl と短い期限は隔離済みのローカル Git fixture 専用。CLI からは指定できない。
+export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, output = console.log, fetchTimeoutMs } = {}) {
   const nodeIssue = runtime.nodeIssue(process.version);
   if (nodeIssue) stop(nodeIssue);
   if (args.length === 1 && args[0] === '--help') return output(HELP);
@@ -89,7 +120,7 @@ export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, outpu
     let evidence;
     if (['merge', 'rollback', 'restore'].includes(record.kind)) {
       try {
-        evidence = runInClone([], cwd, dotGit, repoUrl, output, record);
+        evidence = runInClone([], cwd, dotGit, repoUrl, output, { diagnosis: record });
         if (JSON.stringify(journalStatus(dotGit)) !== JSON.stringify(record)) evidence = undefined;
       } catch { /* 記録・Git 状態を確認できない場合は候補を出さない。 */ }
     }
@@ -112,13 +143,13 @@ export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, outpu
   try {
     const pending = journalStatus(dotGit);
     if (pending) diagnose(pending, false);
-    return runInClone(args, cwd, dotGit, repoUrl, output);
+    return runInClone(args, cwd, dotGit, repoUrl, output, { fetchTimeoutMs });
   } finally {
     release();
   }
 }
 
-function runInClone(args, cwd, dotGit, repoUrl, output, diagnosis) {
+function runInClone(args, cwd, dotGit, repoUrl, output, { diagnosis, fetchTimeoutMs } = {}) {
   if (!metadata(join(dotGit, 'config'))?.isFile() || metadata(join(dotGit, 'commondir'))) {
     stop('配布専用 Clone のルートで実行してください（ZIP・リンクされた Worktree は対象外）。');
   }
@@ -316,8 +347,15 @@ function runInClone(args, cwd, dotGit, repoUrl, output, diagnosis) {
     inspectTree(head);
   } else if (current !== MAIN) stop('main のクリーンな配布 Clone で実行してください。');
 
-  command(['fetch', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance', '--no-write-commit-graph',
-    '--refmap=', 'origin', MAIN]);
+  const limit = repoUrl !== OFFICIAL && Number.isInteger(fetchTimeoutMs)
+    && fetchTimeoutMs > 0 && fetchTimeoutMs < FETCH_TIMEOUT_MS ? fetchTimeoutMs : FETCH_TIMEOUT_MS;
+  const fetch = spawnSync(process.execPath, ['--input-type=commonjs', '-e', `(${watchFetch})()`, '--', String(limit), executable,
+    ...flags, 'fetch', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance', '--no-write-commit-graph',
+    '--refmap=', 'origin', MAIN], { cwd, env: { ...env, NODE_OPTIONS: '' }, stdio: 'ignore', windowsHide: true });
+  if (fetch.status === 124) stop('配布元の取得がタイムアウトしました。接続を確認し、同じ操作を再試行してください。');
+  if (fetch.status === 1) stop('配布元の取得に失敗しました。接続と配布元の状態を確認し、回復後に同じ操作を再試行してください。');
+  if (fetch.status === 126) stop('取得プロセスの停止を確認できません。再実行せず、Git の実行状態を確認してください。');
+  if (fetch.status !== 0) stop('Git の取得を実行できませんでした。');
   const target = oid('FETCH_HEAD');
   if (!ancestor(tracking, target)) stop('配布元の main が早送りできない形で変更されています。');
   inspectTree(target, { candidate: true });
