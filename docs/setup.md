@@ -10,7 +10,7 @@ Orca デスクトップを起動。Settings → Agents で GitHub Copilot CLI �
 
 ### 一括診断
 
-信頼する配布フォルダで `Doctor.cmd` または `node ./tools/doctor.mjs` を実行する。要対応ならその項目だけ（終了 1）、問題がなければ確認結果を1行（終了 0）表示する。Node.js が見つからないときは `Doctor.cmd` が案内し、他の診断は行わない。
+信頼する配布フォルダで `Doctor.cmd` または `node ./tools/doctor.mjs` を実行する。要対応ならその項目だけ（終了 1）、問題がなければ確認結果を1行（終了 0）表示する。[動作条件](runtime-requirements.md)を満たす Node.js がなければ、`Doctor.cmd` は案内を表示し、他の診断を行わない。Git が未検出・未対応・照会不能の場合は、Git の対応方法を表示する。
 
 `node ./tools/doctor.mjs --details` では Node.js の実行版、Git・Orca・Copilot の `--version` と `orca skills installed --json` の判定を確認できる。Windows は PATH の `git.exe`、`orca.exe`、`copilot.exe` または `copilot.cmd`、Linux は同名の別製品を避けるため Orca には `orca-ide` を使う。CLI 未検出ならまず PATH を確認する。照会ごとに3秒、標準出力と標準エラーの合計で256 KiB を上限とし、生ログやパスは表示しない。
 

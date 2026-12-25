@@ -2,6 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import runtime from './runtime.cjs';
+import { findGit, gitMinimum, isolatedGitEnv, requireGit } from './git-prerequisite.mjs';
 
 const OFFICIAL = 'https://github.com/vyPeony/orca-workspace-coordinator.git';
 const MAIN = 'refs/heads/main';
@@ -12,6 +14,7 @@ const ROLLED_BACK = 'refs/orca-workspace-coordinator/rolled-back';
 const TOOL = 'tools/update.mjs';
 const LAUNCHERS = ['Setup.cmd', 'Update.cmd', 'Rollback.cmd'];
 const DOCTOR = ['Doctor.cmd', 'tools/doctor.mjs', 'dist/doctor.mjs'];
+const RUNTIME_FILES = ['tools/runtime.cjs', 'tools/git-prerequisite.mjs'];
 const WINDOWS_DEVICE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]) *(?:\.|$)/i;
 const REQUIRED = [
   'README.md', 'docs/update.md', TOOL, 'tools/init.mjs', 'dist/init.mjs',
@@ -24,7 +27,7 @@ const HELP = `使い方: 配布専用 Clone のルートで node tools/update.mj
   --rollback 最後の更新直前の版へ一回だけ移動（通信なし、detached HEAD）
   --help     この説明を表示
 更新対象はこのスクリプトを含む配布フォルダだけです。
-ZIP・開発用・個人データのある Clone では使わないでください。通常の完全 Clone と Git・Node.js が必要です。
+ZIP・開発用・個人データのある Clone では使わないでください。通常の完全 Clone と Git ${gitMinimum} 以上・Node.js ${runtime.nodeMinimum} 以上の正式版が必要です。
 他の Git 操作やファイル編集と同時に実行しないでください。
 旧版にこのツールがない場合や更新の中断で記録が残らない場合は巻き戻しできません。
 配布物の互換性や内容の安全性は保証しません。`;
@@ -42,6 +45,8 @@ const records = (text) => text.split('\0').slice(0, -1);
 
 // repoUrl は隔離済みのローカル Git fixture 専用。CLI の URL は引数・環境変数から受け取らない。
 export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, output = console.log } = {}) {
+  const nodeIssue = runtime.nodeIssue(process.version);
+  if (nodeIssue) stop(nodeIssue);
   if (args.length === 1 && args[0] === '--help') return output(HELP);
   if (args.length > 1 || (args.length && !['--check', '--rollback'].includes(args[0]))) {
     stop('引数が不正です。--help を参照してください。');
@@ -61,17 +66,18 @@ export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, outpu
   for (const key of Object.keys(lookupEnv)) {
     if (/^git_/i.test(key) && !/^GIT_CONFIG_(?:GLOBAL|SYSTEM|NOSYSTEM|COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/i.test(key)) delete lookupEnv[key];
   }
-  const env = { ...lookupEnv, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' };
-  for (const key of Object.keys(env)) if (/^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/i.test(key)) delete env[key];
+  const env = isolatedGitEnv('/dev/null');
+  lookupEnv.NoDefaultCurrentDirectoryInExePath = '1';
   const flags = ['--no-pager', '--no-optional-locks', '--no-replace-objects',
     '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
     '-c', 'core.protectNTFS=true', '-c', 'core.protectHFS=true', '-c', 'credential.helper=',
     '-c', 'http.followRedirects=false', '-c', 'http.sslVerify=true', '-c', 'protocol.ext.allow=never',
     '-c', 'protocol.allow=never', '-c', `protocol.${repoUrl === OFFICIAL ? 'https' : 'file'}.allow=always`,
     '-c', 'fetch.fsckObjects=true', ...(process.platform === 'win32' ? ['-c', 'http.sslBackend=schannel'] : [])];
+  const executable = findGit(cwd);
+  requireGit(executable, flags, cwd, env);
   function command(params, { input, statuses = [0], lookup = false } = {}) {
-    const result = spawnSync('git', [...flags, ...params], { cwd, env: lookup ? lookupEnv : env,
+    const result = spawnSync(executable, [...flags, ...params], { cwd, env: lookup ? lookupEnv : env,
       encoding: 'utf8', windowsHide: true, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       maxBuffer: 8 * 1024 * 1024, input });
     // Git の出力には個人パスや URL が含まれ得るので、失敗時は操作名だけを表示する。
@@ -145,7 +151,7 @@ export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, outpu
     }
     const missing = REQUIRED.filter((file) => (needsUpdater || file !== TOOL) && !files.has(file));
     // 旧版に限り、各組が一式未導入なら許容する。
-    for (const group of [LAUNCHERS, DOCTOR]) {
+    for (const group of [LAUNCHERS, DOCTOR, RUNTIME_FILES]) {
       if (candidate || group.some((file) => files.has(file))) {
         missing.push(...group.filter((file) => !files.has(file)));
       }

@@ -3,9 +3,11 @@ import { statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import process from 'node:process';
 import { TextDecoder } from 'node:util';
+import runtime from './runtime.cjs';
+import { findGit, gitDiagnosis, gitVersionLimit, gitVersionTimeout, isolatedGitEnv } from './git-prerequisite.mjs';
 
-const timeLimit = 3000;
-const outputLimit = 256 * 1024;
+const timeLimit = gitVersionTimeout;
+const outputLimit = gitVersionLimit;
 const failed = { kind: 'exited', code: null, stdout: '' };
 const missing = { kind: 'missing' };
 
@@ -86,6 +88,11 @@ function probe(name) {
 }
 
 async function main(args) {
+  const nodeIssue = runtime.nodeIssue(process.version);
+  if (nodeIssue) {
+    console.log(nodeIssue);
+    return 1;
+  }
   if (args.length !== 0 && (args.length !== 1 || args[0] !== '--details')) {
     console.log('使い方：node tools/doctor.mjs [--details]');
     return 1;
@@ -93,14 +100,16 @@ async function main(args) {
   const { diagnose, readVersion } = await import('../dist/doctor.mjs');
   const orca = probe(process.platform === 'linux' ? 'orca-ide' : 'orca');
   const version = ['--version'];
+  const gitExecutable = findGit(process.cwd());
   const [Git, Orca, Copilot] = await Promise.all([
-    probe('git')(version), orca(version), probe('copilot')(version),
+    gitExecutable ? query(gitExecutable, version, { env: isolatedGitEnv() }) : missing,
+    orca(version), probe('copilot')(version),
   ]);
   const skills = readVersion('Orca', Orca) ? await orca(['skills', 'installed', '--json']) : undefined;
   const result = diagnose({
     'Node.js': { kind: 'exited', code: 0, stdout: process.version },
-    Git, Orca, Copilot,
-  }, skills, args.length === 1);
+    Orca, Copilot,
+  }, gitDiagnosis(Git), skills, args.length === 1);
   for (const line of result.lines) console.log(line);
   return result.code;
 }

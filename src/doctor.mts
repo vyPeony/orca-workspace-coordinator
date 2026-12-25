@@ -1,9 +1,8 @@
-export type Tool = 'Node.js' | 'Git' | 'Orca' | 'Copilot';
+export type Tool = 'Node.js' | 'Orca' | 'Copilot';
 export type Query = { kind: 'missing' } | { kind: 'exited'; code: number | null; stdout: string };
 
 const install: Record<Tool, string> = {
   'Node.js': 'インストールし、PATH を確認してください。',
-  Git: 'インストールし、PATH を確認してください。',
   Orca: 'CLI をインストールし、PATH を確認してください。',
   Copilot: 'CLI をインストールし、PATH を確認してください。',
 };
@@ -12,7 +11,6 @@ const numeric = '([0-9]{1,8}\\.[0-9]{1,8}\\.[0-9]{1,8})';
 const skillVersion = new RegExp(`^${numeric}$`);
 const versions: Record<Tool, RegExp> = {
   'Node.js': new RegExp(`^v${numeric}$`),
-  Git: new RegExp(`^git version ${numeric}(?:\\.windows\\.[0-9]{1,8})?$`),
   Orca: new RegExp(`^v?${numeric}$`),
   Copilot: new RegExp(`^v?${numeric}$`),
 };
@@ -81,10 +79,16 @@ function skillState(query: Query | undefined) {
   return 'invalid';
 }
 
-export function diagnose(queries: Readonly<Record<Tool, Query>>, skills: Query | undefined, details: boolean) {
+export function diagnose(queries: Readonly<Record<Tool, Query>>,
+  git: { status: string; action?: string }, skills: Query | undefined, details: boolean) {
   const actions: string[] = [];
   const statuses: string[] = [];
-  for (const tool of Object.keys(install) as Tool[]) {
+  for (const tool of ['Node.js', 'Git', 'Orca', 'Copilot'] as const) {
+    if (tool === 'Git') {
+      if (git.action) actions.push(`Git：${git.action}`);
+      statuses.push(`Git：${git.status}`);
+      continue;
+    }
     const query = queries[tool];
     const version = readVersion(tool, query);
     if (version !== undefined) {

@@ -37,7 +37,7 @@ const rows = (md) => md.split('\n').filter((line) => line.startsWith('|')).map((
 
 function zipCopy(parent) {
   const distribution = join(parent, '別の 配布物');
-  for (const file of ['tools/init.mjs', 'dist/init.mjs', 'dist/catalog.mjs', 'templates/workspace/PROJECT.md', 'templates/workspace/REPOSITORIES.md']) {
+  for (const file of ['tools/init.mjs', 'tools/runtime.cjs', 'tools/git-prerequisite.mjs', 'dist/init.mjs', 'dist/catalog.mjs', 'templates/workspace/PROJECT.md', 'templates/workspace/REPOSITORIES.md']) {
     cpSync(join(source, file), join(distribution, file));
   }
   return distribution;
@@ -307,11 +307,33 @@ function modelSelectionFixture(t, agent = 'copilot') {
   return { f, fake, selectors, showCalls, modelCalls, catalog, input, select, calls };
 }
 
-test('--menu の診断は既存 doctor の結果とオフライン再開方法を表示する', (t) => {
+test('--menu の終了は Git 未導入でも利用できる', (t) => {
+  const f = fixture(t);
+  const result = run(f, { args: ['--menu'], input: '0\n', env: { PATH: f.root } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  assert.match(result.stdout, /0\. 終了/);
+  assert.doesNotMatch(result.stdout, /非公開ルート|Git：/);
+  assert.deepEqual(readdirSync(f.privateRoot), []);
+});
+
+test('--menu の台帳操作は Git 未導入なら台帳入力前に止まる', (t) => {
+  const f = fixture(t);
+  for (const choice of ['', '1', '2', '4', '5']) {
+    const result = run(f, { args: ['--menu'], input: `${choice}\n`, env: { PATH: f.root } });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stdout, /番号（半角数字、空行で 1）/);
+    assert.match(result.stderr, /Git：未検出.*2\.50\.0/);
+    assert.doesNotMatch(result.stdout, /非公開ルート|モデル一覧の照会先/);
+  }
+  assert.deepEqual(readdirSync(f.privateRoot), []);
+});
+
+test('--menu の診断は Git 未導入でも既存 doctor の結果とオフライン再開方法を表示する', (t) => {
   const f = fixture(t);
   const result = run(f, { args: ['--menu'], input: '3\n', env: { PATH: f.root } });
   assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stdout, /診断[\s\S]*CLI のバージョン[\s\S]*導入済み Skill[\s\S]*Orca：CLI をインストール/);
+  assert.match(result.stdout, /診断[\s\S]*CLI のバージョン[\s\S]*導入済み Skill[\s\S]*Git：未検出[\s\S]*Orca：CLI をインストール/);
   assert.match(result.stderr, /再開するには.*1.*オフライン手入力/);
   assert.doesNotMatch(result.stdout, /非公開ルート/);
   assert.deepEqual(readdirSync(f.privateRoot), []);
@@ -874,4 +896,23 @@ test('新規ルートの親が確認前にリンクに交換されたら元の�
   });
   assert.match(errors, /リンクではない/);
   assert.deepEqual(readdirSync(old), []);
+});
+
+test('Setup は Git の前提不足を台帳作成・入力の前に案内する', { skip: process.platform === 'win32' }, (t) => {
+  const f = fixture(t);
+  const bin = join(f.root, 'bin');
+  mkdirSync(bin);
+  const shim = join(bin, 'git');
+  for (const [version, reason] of [['git version 2.49.99', /未対応/], ['private-invalid-version', /応答形式/]]) {
+    writeFileSync(shim, `#!/bin/sh\nfor last do :; done\n[ "$last" = --version ] || exit 92\nprintf '%s\\n' '${version}'\n`, { mode: 0o755 });
+    for (const args of [[], ['--dry-run']]) {
+      const result = run(f, { args, env: { PATH: bin } });
+      assert.equal(result.status, 1, result.error?.message);
+      assert.match(result.stderr, /Git.*2\.50\.0/);
+      assert.match(result.stderr, reason);
+      assert.doesNotMatch(result.stderr, /private-invalid-version/);
+      assert.equal(result.stdout, '');
+      assert.deepEqual(readdirSync(f.privateRoot), []);
+    }
+  }
 });

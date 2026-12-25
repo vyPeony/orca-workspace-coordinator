@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -10,8 +10,9 @@ import { runUpdate } from '../tools/update.mjs';
 const refs = 'refs/orca-workspace-coordinator';
 const launchers = ['Setup.cmd', 'Update.cmd', 'Rollback.cmd'];
 const doctor = ['Doctor.cmd', 'tools/doctor.mjs', 'dist/doctor.mjs'];
+const runtimeFiles = ['tools/runtime.cjs', 'tools/git-prerequisite.mjs'];
 const essentials = [
-  ...launchers, ...doctor,
+  ...launchers, ...doctor, ...runtimeFiles,
   'README.md', 'docs/update.md', 'tools/update.mjs', 'tools/init.mjs', 'dist/init.mjs',
   'tools/check-model.mjs', 'dist/catalog.mjs', 'templates/bot/SOUL.md',
   ...['ARCHITECTURE', 'DECISION', 'PROJECT', 'REPOSITORIES', 'TASK'].map((name) => `templates/workspace/${name}.md`),
@@ -82,7 +83,7 @@ function rejectsCandidate(f, reason) {
   }
 }
 
-for (const missing of [...[...launchers, ...doctor].map((file) => [file]), launchers, doctor]) {
+for (const missing of [...[...launchers, ...doctor, ...runtimeFiles].map((file) => [file]), launchers, doctor, runtimeFiles]) {
   test(`取得先の欠落を適用前に拒否する: ${missing.join(', ')}`, (t) => {
     const f = fixture(t);
     put(f.source, 'README.md', '二版\n');
@@ -95,7 +96,7 @@ for (const missing of [...[...launchers, ...doctor].map((file) => [file]), launc
   });
 }
 
-for (const missing of ['Update.cmd', ...doctor]) {
+for (const missing of ['Update.cmd', ...doctor, ...runtimeFiles]) {
   test(`旧版の部分欠落を main・復旧先・detached HEAD で拒否する: ${missing}`, (t) => {
     const f = fixture(t, { oldMissing: [missing] });
     put(f.source, missing);
@@ -119,7 +120,7 @@ for (const missing of ['Update.cmd', ...doctor]) {
   });
 }
 
-for (const oldMissing of [doctor, [...launchers, ...doctor]]) {
+for (const oldMissing of [doctor, [...launchers, ...doctor], runtimeFiles]) {
   test(`旧版の一式未導入は更新・巻き戻し・main 復帰が可能: ${oldMissing.join(', ')}`, (t) => {
     const f = fixture(t, { oldMissing });
     for (const file of oldMissing) put(f.source, file);
@@ -390,6 +391,9 @@ test('実 CLI は非公式 origin を受け付けず、--help に通信は不要
   const f = fixture(t);
   const script = join(f.repo, 'tools', 'update.mjs');
   copyFileSync(fileURLToPath(new URL('../tools/update.mjs', import.meta.url)), script);
+  for (const name of ['runtime.cjs', 'git-prerequisite.mjs']) {
+    copyFileSync(fileURLToPath(new URL(`../tools/${name}`, import.meta.url)), join(dirname(script), name));
+  }
   f.commit(f.repo);
   // CMD やショートカットが別のカレントディレクトリから起動しても、配布物自身だけを対象にする。
   const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: f.source, encoding: 'utf8' });
@@ -439,4 +443,63 @@ test('main だけを取得し、別のブランチや main のタグを追跡し
   f.run();
   assert.equal(f.head(), latest);
   assert.equal(git(f.repo, 'for-each-ref', 'refs/remotes/origin/other', 'refs/tags'), '');
+});
+
+test('Git の前提不足では版照会だけで停止し、更新・確認・巻き戻しは何も書かない', { skip: process.platform === 'win32' }, (t) => {
+  const f = fixture(t);
+  put(f.source, 'README.md', '新版の架空ファイル\n');
+  f.publish();
+  const bin = join(f.root, 'bin');
+  const log = join(f.root, 'git-commands');
+  const shim = join(bin, 'git');
+  const before = git(f.repo, 'show-ref');
+  const snapshot = () => Object.fromEntries(['HEAD', 'index', 'config', 'logs/HEAD'].map((name) =>
+    [name, readFileSync(join(f.repo, '.git', name))]));
+  const original = snapshot();
+  const entry = new URL('../tools/update.mjs', import.meta.url).href;
+  function run(args, version, exit = '0', path = `${bin}${delimiter}${fixtureEnv.PATH}`) {
+    const script = `import {runUpdate} from ${JSON.stringify(entry)}; try {
+      runUpdate(${JSON.stringify(args)}, {cwd: ${JSON.stringify(f.repo)}, repoUrl: ${JSON.stringify(f.origin)}});
+    } catch (e) { console.error(e.message); process.exitCode = 1; }`;
+    return spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: f.root, timeout: 10000,
+      env: { ...fixtureEnv, HOME: f.root, PATH: path, FAKE_LOG: log, FAKE_VERSION: version, FAKE_EXIT: exit,
+        GIT_DIR: '/fictional/other-git', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.fsmonitor',
+        GIT_CONFIG_VALUE_0: 'fictional-command', GIT_CONFIG_GLOBAL: '/fictional/other-config' }, encoding: 'utf8' });
+  }
+  put(f.root, 'bin/git', `#!/bin/sh
+printf '%s|%s|%s|%s|%s|%s|%s\n' "$*" "$GIT_DIR" "$GIT_CONFIG_COUNT" "$GIT_CONFIG_GLOBAL" "$GIT_CONFIG_NOSYSTEM" "$GIT_NO_LAZY_FETCH" "$GIT_TERMINAL_PROMPT" >> "$FAKE_LOG"
+printf '%s\n' "$FAKE_VERSION"
+exit "$FAKE_EXIT"
+`);
+  chmodSync(shim, 0o755);
+  for (const args of [[], ['--check'], ['--rollback']]) {
+    for (const [version, exit, reason] of [['git version 2.49.99', '0', /未対応/],
+      ['private-invalid-version', '0', /応答形式/], ['private-invalid-version', '93', /照会失敗/]]) {
+      put(f.root, 'git-commands', '');
+      const result = run(args, version, exit);
+      assert.equal(result.status, 1, result.error?.message);
+      assert.match(result.stderr, /Git.*2\.50\.0/);
+      assert.match(result.stderr, reason);
+      assert.doesNotMatch(result.stderr, /private-invalid-version|fictional-command/);
+      const calls = readFileSync(log, 'utf8').trim().split('\n');
+      assert.equal(calls.length, 1);
+      assert.match(calls[0], /^--no-pager --no-optional-locks --no-replace-objects .* --version\|\|\|\/dev\/null\|1\|1\|0$/);
+    }
+  }
+  const missing = run(['--check'], '', '0', join(f.root, 'no-git'));
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /Git.*未検出.*2\.50\.0/);
+  assert.equal(f.head(), f.old);
+  assert.equal(git(f.repo, 'show-ref'), before);
+  assert.deepEqual(snapshot(), original);
+  assert.equal(existsSync(join(f.repo, '.git', 'FETCH_HEAD')), false);
+
+  // 境界の版表示だけを合成し、照会以外は実際の Git を使用する。
+  const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  put(f.root, 'bin/git', '#!/bin/sh\nfor last do :; done\nif [ "$last" = --version ]; then printf "%s\\n" "$FAKE_VERSION"; exit 0; fi\nexec ' +
+    "'" + realGit.replaceAll("'", "'\\''") + "'" + ' "$@"\n');
+  const boundary = run(['--check'], 'git version 2.50.0.windows.1');
+  assert.equal(boundary.status, 0, boundary.stderr);
+  assert.match(boundary.stdout, /README\.md/);
+  assert.equal(f.head(), f.old);
 });

@@ -1,6 +1,5 @@
 const install = {
     'Node.js': 'インストールし、PATH を確認してください。',
-    Git: 'インストールし、PATH を確認してください。',
     Orca: 'CLI をインストールし、PATH を確認してください。',
     Copilot: 'CLI をインストールし、PATH を確認してください。',
 };
@@ -8,7 +7,6 @@ const numeric = '([0-9]{1,8}\\.[0-9]{1,8}\\.[0-9]{1,8})';
 const skillVersion = new RegExp(`^${numeric}$`);
 const versions = {
     'Node.js': new RegExp(`^v${numeric}$`),
-    Git: new RegExp(`^git version ${numeric}(?:\\.windows\\.[0-9]{1,8})?$`),
     Orca: new RegExp(`^v?${numeric}$`),
     Copilot: new RegExp(`^v?${numeric}$`),
 };
@@ -77,10 +75,16 @@ function skillState(query) {
     }
     return 'invalid';
 }
-export function diagnose(queries, skills, details) {
+export function diagnose(queries, git, skills, details) {
     const actions = [];
     const statuses = [];
-    for (const tool of Object.keys(install)) {
+    for (const tool of ['Node.js', 'Git', 'Orca', 'Copilot']) {
+        if (tool === 'Git') {
+            if (git.action)
+                actions.push(`Git：${git.action}`);
+            statuses.push(`Git：${git.status}`);
+            continue;
+        }
         const query = queries[tool];
         const version = readVersion(tool, query);
         if (version !== undefined) {

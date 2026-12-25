@@ -18,7 +18,7 @@
 
 ### 1. 最初の1回だけ Git で取得する
 
-Git と Node.js を用意します。業務リポジトリと個人用の台帳の外で PowerShell を開きます。開発用の Clone がある場合も、試用には別のフォルダを使います。
+自動操作には **Node.js 22.0.0 以上と Git 2.50.0 以上の正式版**が必要です。[動作条件と検証範囲](docs/runtime-requirements.md)を確認してください。業務リポジトリと個人用の台帳の外で PowerShell を開きます。開発用の Clone がある場合も、試用には別のフォルダを使います。
 
 ```powershell
 git clone https://github.com/vyPeony/orca-workspace-coordinator.git

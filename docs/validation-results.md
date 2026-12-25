@@ -35,6 +35,8 @@ Ask for approval と Approve for me の双方で停止が多く、RTK 経由の�
 
 ### 配布物の部分検査
 
+Node.js と Git の前提検査については [動作条件と実測・未確認の区分](runtime-requirements.md#実測と未確認)を参照。
+
 `node --test tests/distribution.test.mjs` は Ubuntu の開発ツリーと、台帳テンプレート・架空例・テストだけを ZIP 展開した日本語と空白入りの別パスで成功。隔離コピーに①例示モデルの混入、②削除可への変化、③リンク切れをそれぞれ入れると検査は失敗した。旧版から作った個人台帳のバイト列は変化しなかった。Bot 規則の移行、Windows での展開、正式リリース全体は未試験。
 
 ### 推論強度の確認範囲

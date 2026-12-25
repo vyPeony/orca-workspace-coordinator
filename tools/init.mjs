@@ -6,6 +6,8 @@ import { basename, delimiter, dirname, isAbsolute, join, parse, relative, resolv
 import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import runtime from './runtime.cjs';
+import { findGit, gitMinimum, isolatedGitEnv, requireGit } from './git-prerequisite.mjs';
 import { readCatalogIds } from '../dist/catalog.mjs';
 import { fillProject, fillRepositories, isModelId, isProjectId, isSafeCell, isSafeComponent } from '../dist/init.mjs';
 
@@ -14,14 +16,15 @@ const distribution = realpath(fileURLToPath(new URL('../', import.meta.url)));
 const filenames = ['PROJECT.md', 'REPOSITORIES.md'];
 const offlineResume = '再開するには Setup.cmd を開き直して 1（オフライン手入力）を選ぶか、node tools/init.mjs を実行してください。';
 const gitEnv = {
-  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
-  GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
-  GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0',
+  ...isolatedGitEnv(), GIT_ALLOW_PROTOCOL: '',
 };
+
+const gitFlags = ['--no-optional-locks', '-c', 'core.fsmonitor=false'];
+let gitExecutable;
 
 function git(path, ...args) {
   try {
-    return execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', path, ...args], {
+    return execFileSync(gitExecutable, [...gitFlags, '-C', path, ...args], {
       env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     }).replace(/\r?\n$/, '');
   } catch (error) {
@@ -348,7 +351,7 @@ function distributionVersion(templates) {
     git(distribution, 'rev-parse', '--verify', 'HEAD');
   if (head && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head)) return `Git HEAD: \`${head}\``;
   const hash = createHash('sha256');
-  const files = ['tools/init.mjs', 'dist/init.mjs', 'dist/catalog.mjs'];
+  const files = ['tools/init.mjs', 'tools/runtime.cjs', 'tools/git-prerequisite.mjs', 'dist/init.mjs', 'dist/catalog.mjs'];
   const inputs = [
     ...files.map((name) => [name, readFileSync(join(distribution, name))]),
     ...filenames.map((name, index) => [`templates/workspace/${name}`, templates[index]]),
@@ -360,10 +363,13 @@ function distributionVersion(templates) {
 }
 
 async function main(args) {
+  const nodeIssue = runtime.nodeIssue(process.version);
+  if (nodeIssue) throw new Error(nodeIssue);
   if (args.length === 1 && args[0] === '--help') {
     console.log(`使い方: node tools/init.mjs [--dry-run] [--orca [--orca-cli <絶対パス>] [--select-model <copilot|codex>]] または --menu / --help
---menu は初回案内を表示します。他の引数とは併用できません。
-Git と Node.js が必要です。通常は非公開ルート、製品 ID、Worker モデル ID、Git ルートを順に入力します。
+--menu は初回案内を表示します。他の引数とは併用できません。既定はオフライン手入力です。
+Node.js ${runtime.nodeMinimum} 以上の正式版が必要です。台帳操作には Git ${gitMinimum} 以上の正式版も必要です。メニューの 0（終了）と 3（環境診断）は Git 未導入でも選べます。
+通常は非公開ルート、製品 ID、Worker モデル ID、Git ルートを順に入力します。
 非公開ルートは空行でホーム直下の OWC-Private。新規の場合は既存の親の直下を指定してください。
 Git ルートは1行に1件入力し、空行で終了します。パスはローカルの絶対パスを指定してください。
 パスを囲む二重引用符はそのまま貼り付けられます。
@@ -398,6 +404,13 @@ Git ルートは1行に1件入力し、空行で終了します。パスはロ�
   if (modelAgent && !flags.has('--orca')) throw new Error('--select-model は --orca と併用してください。');
   const explicitExecutable = orcaPath && explicitOrcaExecutable(orcaPath);
   let dryRun = flags.has('--dry-run');
+  const checkGitPrerequisite = () => {
+    const cwd = process.cwd();
+    gitExecutable = findGit(cwd);
+    requireGit(gitExecutable, gitFlags, cwd, gitEnv);
+  };
+  if (!menu) checkGitPrerequisite();
+
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const lines = rl[Symbol.asyncIterator]();
   const ask = async (prompt) => {
@@ -431,6 +444,7 @@ Git ルートは1行に1件入力し、空行で終了します。パスはロ�
         }
         return;
       }
+      checkGitPrerequisite();
       if (choice === '4' || choice === '5') {
         menuQuery = true;
         flags.add('--orca');

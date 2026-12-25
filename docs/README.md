@@ -7,6 +7,7 @@
 | 知りたいこと | 解説 | 実際に使うもの |
 | --- | --- | --- |
 | Bot と Worker の分担、どこに情報が残るか | [アーキテクチャ](architecture.md)・[オフライン構成図](architecture-map.html) | [Bot 規則](../templates/bot/SOUL.md) |
+| Node.js と Git の対応条件を知りたい | [配布ツールの動作条件](runtime-requirements.md) | `Doctor.cmd` |
 | 台帳を自動で作りたい | [初期化](initialize.md) | `node ./tools/init.mjs` |
 | 何をどこに記録するか、ID の違い | [台帳と識別子](records.md) | [空の台帳](../templates/workspace/) |
 | API と画面をまたぐ案件を再開したい | [Atlas の読み方](walkthrough.md) | [架空の記入例](../examples/Atlas/) |

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import test from 'node:test';
@@ -13,6 +13,8 @@ const privateText = '/fictional/private/CUSTOMER-TOKEN';
 function fixture(t, { badPath = false, ...env } = {}, prefix = 'doctor-') {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cwd = join(dir, 'cwd');
+  mkdirSync(cwd);
   return {
     write(name, body) {
       const path = join(dir, name);
@@ -20,7 +22,7 @@ function fixture(t, { badPath = false, ...env } = {}, prefix = 'doctor-') {
       chmodSync(path, 0o755);
     },
     exists(name) {
-      return existsSync(join(dir, name));
+      return existsSync(join(cwd, name));
     },
     overwrite(name, text) {
       writeFileSync(join(dir, name), text);
@@ -28,7 +30,7 @@ function fixture(t, { badPath = false, ...env } = {}, prefix = 'doctor-') {
     run(...args) {
       const path = badPath ? `${join(dir, 'not-a-directory')}${delimiter}${dir}` : dir;
       const result = spawnSync(process.execPath, [entry, ...args], {
-        cwd: dir, env: { PATH: path, ...env }, encoding: 'utf8', timeout: 20000,
+        cwd, env: { PATH: path, ...env }, encoding: 'utf8', timeout: 20000,
       });
       assert.ifError(result.error);
       assert.equal(result.stderr, '');
@@ -44,7 +46,7 @@ test('未検出の CLI だけに対応を案内し、Linux の orca は実行し
   fake.write('orca', 'exit 91');
   const result = fake.run();
   assert.deepEqual(result, { code: 1, text:
-    'Git：インストールし、PATH を確認してください。\n' +
+    'Git：未検出です。Git 2.50.0 以上の正式版を PATH に用意してください。\n' +
     'Orca：CLI をインストールし、PATH を確認してください。\n' +
     'Copilot：CLI をインストールし、PATH を確認してください。\n',
   });
@@ -295,4 +297,14 @@ test('Skill コマンドの明示的な未対応応答は照会失敗と区別�
   assert.equal(code, 1);
   assert.match(text, /^orchestration Skill：照会に未対応$/m);
   assert.doesNotMatch(text, /未導入/);
+});
+
+test('Doctor は Git が未対応のときだけ最低条件と版を案内する', unix, (t) => {
+  const fake = fixture(t);
+  fake.write('git', `printf 'git version 2.49.99.windows.1\\n'`);
+  assert.match(fake.run().text, /Git：.*未対応.*2\.50\.0/);
+  assert.match(fake.run('--details').text, /^Git：2\.49\.99（未対応）$/m);
+  fake.write('git', `printf 'git version 2.50.0.windows.1\\n'`);
+  assert.doesNotMatch(fake.run().text, /^Git：/m);
+  assert.match(fake.run('--details').text, /^Git：2\.50\.0$/m);
 });
