@@ -1,5 +1,7 @@
 # 初期化：製品ごとの台帳をまとめて作る
 
+[初回試用：架空の2リポジトリで台帳を作る](first-trial.md)
+
 初回案内を見るときや製品の台帳を追加するときは `Setup.cmd` を開く。PowerShell なら配布フォルダの `README.md` と同じ階層で次のコマンドを実行する。Node.js と Git を使う。npm パッケージや追加の AI 契約は不要。Worker の起動、Orca への登録、Bot の規則の変更は行わない。
 
 ```powershell
