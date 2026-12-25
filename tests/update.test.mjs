@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url';
 
 import { runUpdate } from '../tools/update.mjs';
 const refs = 'refs/orca-workspace-coordinator';
+const launchers = ['Setup.cmd', 'Update.cmd', 'Rollback.cmd'];
+const doctor = ['Doctor.cmd', 'tools/doctor.mjs', 'dist/doctor.mjs'];
 const essentials = [
+  ...launchers, ...doctor,
   'README.md', 'docs/update.md', 'tools/update.mjs', 'tools/init.mjs', 'dist/init.mjs',
   'tools/check-model.mjs', 'dist/catalog.mjs', 'templates/bot/SOUL.md',
   ...['ARCHITECTURE', 'DECISION', 'PROJECT', 'REPOSITORIES', 'TASK'].map((name) => `templates/workspace/${name}.md`),
@@ -23,7 +26,7 @@ const put = (root, path, contents = '架空の配布ファイル\n') => {
   writeFileSync(join(root, path), contents);
 };
 
-function fixture(t, { oldUpdater = true } = {}) {
+function fixture(t, { oldUpdater = true, oldMissing = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), '配布 更新-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, 'source');
@@ -41,7 +44,19 @@ function fixture(t, { oldUpdater = true } = {}) {
     git(origin, 'fetch', source, 'refs/heads/main:refs/heads/main');
     return sha;
   }
-  for (const file of essentials) if (file !== 'tools/update.mjs' || oldUpdater) put(source, file);
+  function publishTreePaths(paths) {
+    // 問題のあるパスは checkout せず、架空 Git のインデックスだけに作る。
+    const blob = git(source, 'rev-parse', 'HEAD:README.md');
+    for (const path of paths) {
+      git(source, '-c', 'core.ignoreCase=false', '-c', 'core.protectNTFS=false',
+        'update-index', '--add', '--cacheinfo', `100644,${blob},${path}`);
+    }
+    git(source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
+    git(origin, 'fetch', source, 'refs/heads/main:refs/heads/main');
+  }
+  for (const file of essentials) {
+    if ((file !== 'tools/update.mjs' || oldUpdater) && !oldMissing.includes(file)) put(source, file);
+  }
   put(source, '.gitignore', 'ignored/\n');
   const old = publish();
   git(root, 'clone', origin, repo);
@@ -51,8 +66,109 @@ function fixture(t, { oldUpdater = true } = {}) {
   const run = (...args) => {
     return runUpdate(args, { cwd: repo, repoUrl: origin, output: (line) => logs.push(line) });
   };
-  return { root, source, repo, origin, old, head, branch, commit, publish, run, logs };
+  return { root, source, repo, origin, old, head, branch, commit, publish, publishTreePaths, run, logs };
 }
+
+function distributionState(f) {
+  return [f.head(), f.branch(), git(f.repo, 'for-each-ref', 'refs/heads/main', 'refs/remotes/origin', refs),
+    git(f.repo, 'status', '--porcelain=v1', '--untracked-files=all', '--ignored')];
+}
+
+function rejectsCandidate(f, reason) {
+  const before = distributionState(f);
+  for (const args of [['--check'], []]) {
+    assert.throws(() => f.run(...args), reason);
+    assert.deepEqual(distributionState(f), before);
+  }
+}
+
+for (const missing of [...[...launchers, ...doctor].map((file) => [file]), launchers, doctor]) {
+  test(`取得先の欠落を適用前に拒否する: ${missing.join(', ')}`, (t) => {
+    const f = fixture(t);
+    put(f.source, 'README.md', '二版\n');
+    f.publish();
+    f.run(); // 既存の管理 ref も保持することを確認する。
+    for (const file of missing) rmSync(join(f.source, file));
+    f.publish();
+    rejectsCandidate(f, (error) => /必須ファイル/.test(error.message)
+      && missing.every((file) => error.message.includes(file)));
+  });
+}
+
+for (const missing of ['Update.cmd', ...doctor]) {
+  test(`旧版の部分欠落を main・復旧先・detached HEAD で拒否する: ${missing}`, (t) => {
+    const f = fixture(t, { oldMissing: [missing] });
+    put(f.source, missing);
+    const latest = f.publish();
+    const reason = (error) => /必須ファイル/.test(error.message) && error.message.includes(missing);
+    rejectsCandidate(f, reason);
+    assert.ok(!existsSync(join(f.repo, '.git', 'FETCH_HEAD')));
+
+    // 旧 updater で更新済みだった Clone の管理 ref を再現する。
+    git(f.repo, 'fetch', 'origin');
+    git(f.repo, 'merge', '--ff-only', latest);
+    git(f.repo, 'update-ref', `${refs}/previous`, f.old);
+    git(f.repo, 'update-ref', `${refs}/updated`, latest);
+    const beforeRollback = distributionState(f);
+    assert.throws(() => f.run('--rollback'), reason);
+    assert.deepEqual(distributionState(f), beforeRollback);
+
+    git(f.repo, 'switch', '--detach', f.old);
+    git(f.repo, 'update-ref', `${refs}/rolled-back`, f.old);
+    rejectsCandidate(f, reason);
+  });
+}
+
+for (const oldMissing of [doctor, [...launchers, ...doctor]]) {
+  test(`旧版の一式未導入は更新・巻き戻し・main 復帰が可能: ${oldMissing.join(', ')}`, (t) => {
+    const f = fixture(t, { oldMissing });
+    for (const file of oldMissing) put(f.source, file);
+    const latest = f.publish();
+    f.run();
+    assert.equal(f.head(), latest);
+    f.run('--rollback');
+    assert.equal(f.head(), f.old);
+    assert.equal(f.branch(), '');
+    for (const file of oldMissing) assert.ok(!existsSync(join(f.repo, file)));
+    const detached = distributionState(f);
+    f.run('--check');
+    assert.deepEqual(distributionState(f), detached);
+    f.run();
+    assert.equal(f.head(), latest);
+    assert.equal(f.branch(), 'main');
+    for (const file of oldMissing) assert.ok(existsSync(join(f.repo, file)));
+  });
+}
+
+for (const paths of [
+  ['docs/Example.md', 'docs/example.md'],
+  ['nested/Sample/one.md', 'nested/sample/two.md'],
+  ['nested/Item', 'nested/item/child.md'],
+]) {
+  test(`大小文字衝突を適用前に拒否する: ${paths.join(', ')}`, (t) => {
+    const f = fixture(t);
+    f.publishTreePaths(paths);
+    rejectsCandidate(f, /大小文字.*衝突/);
+  });
+}
+
+for (const path of ['CoN', 'docs/nUl.txt', 'nested/AuX.data/child.md',
+  'docs/COM1.tar.gz', 'docs/lpt².log', 'docs/PrN .txt', 'docs/CONOUT$.log']) {
+  test(`Windows 予約名を適用前に拒否する: ${path}`, (t) => {
+    const f = fixture(t);
+    f.publishTreePaths([path]);
+    rejectsCandidate(f, /Windows.*予約名/);
+  });
+}
+
+test('予約名と似ている通常名は更新できる', (t) => {
+  const f = fixture(t);
+  const paths = ['docs/CONSOLE.md', 'docs/LPT10.txt', 'docs/COM0.txt', 'docs/NUL-backup.md'];
+  f.publishTreePaths(paths);
+  f.run();
+  assert.equal(f.head(), git(f.origin, 'rev-parse', 'main'));
+  for (const path of paths) assert.ok(existsSync(join(f.repo, path)));
+});
 
 test('確認はチェックアウトせず、更新と再実行は正確な差分を表示する', (t) => {
   const f = fixture(t);

@@ -10,6 +10,9 @@ const PREVIOUS = 'refs/orca-workspace-coordinator/previous';
 const UPDATED = 'refs/orca-workspace-coordinator/updated';
 const ROLLED_BACK = 'refs/orca-workspace-coordinator/rolled-back';
 const TOOL = 'tools/update.mjs';
+const LAUNCHERS = ['Setup.cmd', 'Update.cmd', 'Rollback.cmd'];
+const DOCTOR = ['Doctor.cmd', 'tools/doctor.mjs', 'dist/doctor.mjs'];
+const WINDOWS_DEVICE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]) *(?:\.|$)/i;
 const REQUIRED = [
   'README.md', 'docs/update.md', TOOL, 'tools/init.mjs', 'dist/init.mjs',
   'tools/check-model.mjs', 'dist/catalog.mjs', 'templates/bot/SOUL.md',
@@ -22,7 +25,7 @@ const HELP = `使い方: 配布専用 Clone のルートで node tools/update.mj
   --help     この説明を表示
 更新対象はこのスクリプトを含む配布フォルダだけです。
 ZIP・開発用・個人データのある Clone では使わないでください。通常の完全 Clone と Git・Node.js が必要です。
-Git の空フォルダは検査対象外です。他の Git 操作やファイル編集と同時に実行しないでください。
+他の Git 操作やファイル編集と同時に実行しないでください。
 旧版にこのツールがない場合や更新の中断で記録が残らない場合は巻き戻しできません。
 配布物の互換性や内容の安全性は保証しません。`;
 
@@ -121,17 +124,35 @@ export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, outpu
   const current = branch();
   if (!ancestor(main, tracking)) stop('main にローカルコミットがあるか、取得前の origin/main と分岐しています。');
 
-  function inspectTree(commit, needsUpdater = true) {
+  function inspectTree(commit, { needsUpdater = true, candidate = false } = {}) {
     const files = new Set();
-    for (const entry of records(git('ls-tree', '-r', '-z', commit))) {
+    const names = new Map();
+    // -t で親ディレクトリも列挙し、ファイルと同じ名前空間で比較する。
+    for (const entry of records(git('ls-tree', '-r', '-t', '-z', commit))) {
       const split = entry.indexOf('\t');
-      if (!/^100(?:644|755) blob /.test(entry.slice(0, split))) stop('配布ツリーに通常ファイル以外（リンク・サブモジュール等）があります。');
-      files.add(entry.slice(split + 1));
+      const mode = entry.slice(0, split);
+      const directory = mode.startsWith('040000 tree ');
+      if (!directory && !/^100(?:644|755) blob /.test(mode)) stop('配布ツリーに通常ファイル以外（リンク・サブモジュール等）があります。');
+      const path = entry.slice(split + 1);
+      // 親も個別に列挙されるため、各エントリの末尾成分を検査すればよい。
+      if (WINDOWS_DEVICE.test(path.slice(path.lastIndexOf('/') + 1))) {
+        stop(`配布ツリーに Windows の予約名があります: ${JSON.stringify(path)}`);
+      }
+      const key = path.toUpperCase();
+      if (names.has(key)) stop(`配布ツリーに大小文字を区別しない名前の衝突があります: ${JSON.stringify(names.get(key))}, ${JSON.stringify(path)}`);
+      names.set(key, path);
+      if (!directory) files.add(path);
     }
     const missing = REQUIRED.filter((file) => (needsUpdater || file !== TOOL) && !files.has(file));
+    // 旧版に限り、各組が一式未導入なら許容する。
+    for (const group of [LAUNCHERS, DOCTOR]) {
+      if (candidate || group.some((file) => files.has(file))) {
+        missing.push(...group.filter((file) => !files.has(file)));
+      }
+    }
     if (missing.length) stop(`配布ツリーに必須ファイルがありません: ${missing.join(', ')}`);
   }
-  inspectTree(main, false);
+  inspectTree(main, { needsUpdater: false });
 
   function summarize(from, to) {
     if (from === to) return output('変更なし。');
@@ -189,7 +210,7 @@ export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, outpu
     '--refmap=', 'origin', MAIN]);
   const target = oid('FETCH_HEAD');
   if (!ancestor(tracking, target)) stop('配布元の main が早送りできない形で変更されています。');
-  inspectTree(target);
+  inspectTree(target, { candidate: true });
   summarize(head, target);
   if (args[0] === '--check' || (!detached && main === target)) return;
 
