@@ -120,15 +120,9 @@ function editRow(row, cell, value, preservePadding = false) {
     return { offset: row.offset, before: row.raw, after: cells.join('|') + (/\r?\n$/.exec(row.raw)?.[0] ?? '') };
 }
 export function planEdits(ledgers, operation) {
-    const { target, targets, separator, entries } = ledgers;
-    if (operation.kind === 'add') {
-        const preceding = entries.at(-1)?.row ?? separator;
-        const eol = /\r?\n$/.exec(preceding.raw)?.[0];
-        const newline = eol ?? /\r?\n$/.exec(separator.raw)?.[0] ?? '\n';
-        const row = fillRepositories('| 未確認 | 未確認 | | | 未確認 | 未確認 | 未確認 | 未確認 | |', [operation.repository]);
-        return [editRow(target, 1, [...targets, operation.repository.name].map(code).join('、')),
-            { offset: preceding.offset + preceding.raw.length, before: '', after: eol ? row + newline : newline + row }];
-    }
+    const { target, targets, entries } = ledgers;
+    if (operation.kind === 'add')
+        return planAdditions(ledgers, [operation.repository]);
     const entry = entries.find(({ path }) => path === operation.path);
     if (!entry)
         throw new Error('台帳内に指定パスがありません。');
@@ -137,6 +131,15 @@ export function planEdits(ledgers, operation) {
     }
     return [editRow(target, 1, targets.filter((name) => name !== entry.name).map(code).join('、')),
         { offset: entry.row.offset, before: entry.row.raw, after: '' }];
+}
+export function planAdditions({ target, targets, separator, entries }, repositories) {
+    const preceding = entries.at(-1)?.row ?? separator;
+    const eol = /\r?\n$/.exec(preceding.raw)?.[0];
+    const newline = eol ?? /\r?\n$/.exec(separator.raw)?.[0] ?? '\n';
+    const rows = fillRepositories('| 未確認 | 未確認 | | | 未確認 | 未確認 | 未確認 | 未確認 | |', repositories)
+        .replaceAll('\n', newline);
+    return [editRow(target, 1, [...targets, ...repositories.map(({ name }) => name)].map(code).join('、'), targets.length > 0),
+        { offset: preceding.offset + preceding.raw.length, before: '', after: eol ? rows + newline : newline + rows }];
 }
 export function applyEdit(text, edit) {
     return text.slice(0, edit.offset) + edit.after + text.slice(edit.offset + edit.before.length);

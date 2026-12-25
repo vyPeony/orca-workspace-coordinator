@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -12,6 +12,12 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const cli = join(root, 'tools', 'repositories.mjs');
 const files = ['PROJECT.md', 'REPOSITORIES.md'];
 const template = (name) => readFileSync(join(root, 'templates', 'workspace', name), 'utf8');
+
+function generated(root, project, repositories) {
+  const destination = join(root, 'Projects', project);
+  return [fillProject(template(files[0]), { privateRoot: root, destination, id: project, model: 'fictional-model',
+    version: '架空の版', repositories }), fillRepositories(template(files[1]), repositories)];
+}
 
 function fixture(t) {
   const scratch = mkdtempSync(join(tmpdir(), 'owc-repositories-'));
@@ -32,8 +38,7 @@ function fixture(t) {
   function product(id, repositories) {
     const destination = join(privateRoot, 'Projects', id);
     mkdirSync(destination, { recursive: true });
-    const documents = [fillProject(template(files[0]), { privateRoot, destination, id, model: 'fictional-model',
-      version: '架空の版', repositories }), fillRepositories(template(files[1]), repositories)];
+    const documents = generated(privateRoot, id, repositories);
     files.forEach((name, index) => writeFileSync(join(destination, name), documents[index]));
     return destination;
   }
@@ -46,6 +51,245 @@ function fixture(t) {
 }
 
 const success = (result) => assert.equal(result.status, 0, result.stderr);
+
+function registration(repo, suffix = repo.name.toLowerCase()) {
+  return { ...repo, repoId: `fictional-${suffix}`, selector: `identity:wt2:local:${suffix}`, base: 'main' };
+}
+
+test('同一製品内の共有 Workspace ID は一括追加と復旧を妨げない', async (t) => {
+  const f = fixture(t);
+  const client = registration(f.client);
+  const server = registration(f.repo('Server'));
+  f.product('Atlas', [client, server]);
+  const ledger = join(f.dir, files[1]);
+  const original = f.read()[1];
+  const shared = original.replaceAll('| 未確認 | local |', '| `fictional-shared-workspace` | local |');
+  assert.notEqual(shared, original);
+  writeFileSync(ledger, shared);
+  const other = registration(f.repo('Common'));
+  const options = { root: f.privateRoot, project: 'Atlas', repositories: [other] };
+  const { planBulk, saveBulk, planRestore, saveRestore } = await import('../tools/repositories.mjs');
+  const before = f.read();
+  saveBulk(options, planBulk(options));
+  saveRestore(options, planRestore(options));
+  assert.deepEqual(f.read(), before);
+  const conflictingRows = [shared.replace(server.repoId, client.repoId),
+    shared.replace(server.selector, client.selector),
+    shared.replaceAll(' | 未確認 | `', ' | `fictional-member` | `')];
+  for (const text of conflictingRows) {
+    writeFileSync(ledger, text);
+    assert.throws(() => planBulk(options), /不整合|重複/);
+  }
+});
+
+test('新規製品の照合は別製品で登録済みの Git または識別子を拒否する', async (t) => {
+  const f = fixture(t);
+  const { checkNewBulk } = await import('../tools/repositories.mjs');
+  const client = registration(f.client);
+  f.product('Atlas', [client]);
+  const server = registration(f.repo('Server'));
+  const check = (repositories) => checkNewBulk({ root: f.privateRoot, project: 'Beacon', repositories,
+    documents: generated(f.privateRoot, 'Beacon', repositories) });
+  assert.throws(() => check([client]), /他製品/);
+  assert.throws(() => check([{ ...server, repoId: client.repoId }]), /他製品/);
+  assert.throws(() => check([{ ...server, selector: client.selector }]), /他製品/);
+  assert.ok(!existsSync(join(f.privateRoot, 'Projects', 'Beacon')));
+});
+
+test('非公開ルートや Projects が未作成でも新規照合は無書込で再比較できる', async (t) => {
+  const f = fixture(t);
+  const { checkNewBulk } = await import('../tools/repositories.mjs');
+  const root = join(f.scratch, 'Another Private');
+  const project = 'Beacon';
+  const repositories = [registration(f.repo('Server'))];
+  const options = { root, project, repositories, documents: generated(root, project, repositories) };
+  const snapshot = () => JSON.stringify(checkNewBulk(options));
+  const missing = snapshot();
+  assert.equal(typeof missing, 'string');
+  assert.equal(snapshot(), missing);
+  assert.ok(!existsSync(root));
+  mkdirSync(root);
+  const privateOnly = snapshot();
+  assert.notEqual(privateOnly, missing);
+  assert.ok(!existsSync(join(root, 'Projects')));
+  mkdirSync(join(root, 'Projects'));
+  const projectsExist = snapshot();
+  assert.notEqual(projectsExist, privateOnly);
+  assert.equal(snapshot(), projectsExist);
+  assert.ok(!existsSync(join(root, 'Projects', project)));
+});
+
+test('新規製品の照合は既存製品と NFKC が同じ ID や生成台帳の矛盾を拒否する', async (t) => {
+  const f = fixture(t);
+  const { checkNewBulk } = await import('../tools/repositories.mjs');
+  const root = f.privateRoot;
+  const server = registration(f.repo('Server'));
+  const check = (project, repositories, documents = generated(root, project, repositories)) =>
+    checkNewBulk({ root, project, repositories, documents });
+  assert.throws(() => check('Atlas', [server]), /既に存在/);
+  assert.throws(() => check('Ａｔｌａｓ', [server]), /既に存在|他製品/);
+  const duplicate = registration(f.repo('Other/Ｓｅｒｖｅｒ'), 'other');
+  assert.throws(() => check('Beacon', [server, duplicate]), /不整合|重複/);
+  assert.throws(() => check('Beacon', [server], generated(root, 'Beacon', [{ ...server, base: 'different' }])), /照合情報|不整合/);
+  assert.ok(!existsSync(join(root, 'Projects', 'Beacon')));
+});
+
+test('新規製品の照合は別製品の active 票を再比較し、候補への参照を拒否する', async (t) => {
+  const f = fixture(t);
+  const { checkNewBulk } = await import('../tools/repositories.mjs');
+  const root = f.privateRoot;
+  const project = 'Beacon';
+  const repositories = [registration(f.repo('Server'))];
+  const options = { root, project, repositories, documents: generated(root, project, repositories) };
+  const before = JSON.stringify(checkNewBulk(options));
+  task(f.dir, '`Client`');
+  assert.notEqual(JSON.stringify(checkNewBulk(options)), before);
+  task(f.dir, `\`Client\`\n\n架空の参照: ${repositories[0].selector}`);
+  assert.throws(() => checkNewBulk(options), /進行中.*参照/);
+});
+
+test('一括追加は照合済み情報を追記し、一致済みの行と手編集をバイト単位で保持する', async (t) => {
+  const f = fixture(t);
+  const cwd = process.cwd();
+  const atlas = { root: f.privateRoot, project: 'Atlas' };
+  const client = registration(f.client);
+  const server = registration(f.repo('Server'));
+  const common = registration(f.repo('Common'));
+  f.product(atlas.project, [client]);
+  const notes = '\n\n架空の手記  \n';
+  const [project, repos] = f.read();
+  writeFileSync(join(f.dir, files[0]), (project.replace('| 対象 |', '| 対象 |  ') + notes).replace(/\r?\n/g, '\r\n'));
+  writeFileSync(join(f.dir, files[1]), (repos.replace('| `main` | 未確認 |', '| `main` | 個別の役割 |') + notes).replace(/\r?\n/g, '\r\n'));
+  const before = f.read();
+  const { planBulk, saveBulk } = await import('../tools/repositories.mjs');
+  const options = { ...atlas, repositories: [server, client, common] };
+  const plan = planBulk(options);
+  assert.equal(plan.changed, true);
+  assert.ok(plan.lines.some((line) => line.includes(server.repoId)));
+  assert.ok(plan.lines.some((line) => line.includes(common.selector)));
+  assert.deepEqual(f.read(), before);
+  saveBulk(options, plan);
+  assert.equal(process.cwd(), cwd);
+  const [afterProject, afterRepos] = f.read();
+  assert.equal(afterProject.replace('、`Server`、`Common`', ''), before[0]);
+  assert.equal(afterRepos.split('\r\n').filter((line) => ![server, common].some(({path}) => line.includes(path))).join('\r\n'), before[1]);
+  for (const repo of [server, common]) {
+    for (const text of [repo.repoId, repo.selector, repo.base]) assert.ok(afterRepos.includes(`\`${text}\``));
+  }
+  assert.equal(planBulk(options).changed, false);
+});
+
+test('別プロセスから直近一括追加だけを復旧し、2冊を追加前に戻す', async (t) => {
+  const f = fixture(t);
+  const target = { root: f.privateRoot, project: 'Atlas' };
+  const { planBulk, saveBulk, planRestore } = await import('../tools/repositories.mjs');
+  const server = { ...target, repositories: [registration(f.repo('Server'))] };
+  saveBulk(server, planBulk(server));
+  const beforeLastBulk = f.read();
+  const common = { ...target, repositories: [registration(f.repo('Common'))] };
+  saveBulk(common, planBulk(common));
+  saveBulk(common, planBulk(common));
+  const applied = f.read();
+  assert.equal(planRestore(target).changed, true);
+  assert.deepEqual(f.read(), applied);
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { planRestore, saveRestore } from ${JSON.stringify(pathToFileURL(cli).href)};
+    const target = JSON.parse(process.argv[1]);
+    const plan = planRestore(target);
+    console.log(plan.lines.join('\\n'));
+    saveRestore(target, plan);
+  `, JSON.stringify(target)], { cwd: root, env: f.env, encoding: 'utf8' });
+  success(result);
+  assert.match(result.stdout, /^- .*fictional-common/m);
+  assert.deepEqual(f.read(), beforeLastBulk);
+  assert.equal(planRestore(target).changed, false);
+  assert.ok(existsSync(join(f.scratch, 'Common', '.git')));
+});
+
+test('同じ内容に戻した編集も一括追加後の更新として復旧を止める', async (t) => {
+  const f = fixture(t);
+  const options = { root: f.privateRoot, project: 'Atlas', repositories: [registration(f.repo('Server'))] };
+  const { planBulk, saveBulk, planRestore } = await import('../tools/repositories.mjs');
+  saveBulk(options, planBulk(options));
+  const after = f.read();
+  const path = join(f.dir, files[1]);
+  writeFileSync(path, `${after[1]}\n架空の追記\n`);
+  assert.throws(() => planRestore(options), /一括追加後に台帳が変更/);
+  writeFileSync(path, after[1]);
+  utimesSync(path, statSync(path).atime, new Date('2000-01-01T00:00:00Z'));
+  assert.throws(() => planRestore(options), /一括追加後に台帳が変更/);
+  assert.deepEqual(f.read(), after);
+});
+
+test('一括追加・復旧は umask によって元台帳のモードを変えない', { skip: process.platform === 'win32' }, (t) => {
+  const f = fixture(t);
+  const options = { root: f.privateRoot, project: 'Atlas', repositories: [registration(f.repo('Server'))] };
+  const paths = files.map((name) => join(f.dir, name));
+  paths.forEach((path) => chmodSync(path, 0o640));
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { statSync } from 'node:fs';
+    import { planBulk, saveBulk, planRestore, saveRestore } from ${JSON.stringify(pathToFileURL(cli).href)};
+    process.umask(0o077);
+    const options = JSON.parse(process.argv[1]);
+    const paths = JSON.parse(process.argv[2]);
+    const printModes = () => console.log(paths.map((path) => (statSync(path).mode & 0o777).toString(8)).join(','));
+    saveBulk(options, planBulk(options));
+    printModes();
+    saveRestore(options, planRestore(options));
+    printModes();
+  `, JSON.stringify(options), JSON.stringify(paths)], { cwd: root, env: f.env, encoding: 'utf8' });
+  success(result);
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/), ['640,640', '640,640']);
+});
+
+test('一括追加は選択の重複・既存行との衝突・他製品との識別子重複を拒否する', async (t) => {
+  const f = fixture(t);
+  const target = { root: f.privateRoot, project: 'Atlas' };
+  const { planBulk } = await import('../tools/repositories.mjs');
+  const client = registration(f.client);
+  f.product('Atlas', [client]);
+  const server = registration(f.repo('Server'));
+  const before = f.read();
+  const plan = (...repositories) => planBulk({ ...target, repositories });
+  assert.throws(() => plan(server, server), /重複/);
+  assert.throws(() => plan(client, { ...server, repoId: client.repoId }), /重複/);
+  assert.throws(() => plan({ ...client, base: 'different' }), /衝突/);
+  f.product('Beacon', [{ ...registration(f.repo('Remote')), selector: server.selector }]);
+  assert.throws(() => plan(server), /他製品/);
+  assert.deepEqual(f.read(), before);
+});
+
+test('一括追加の確認後に台帳・選択値・他製品の進行中の票が変わると保存しない', async (t) => {
+  const f = fixture(t);
+  const { planBulk, saveBulk } = await import('../tools/repositories.mjs');
+  const server = registration(f.repo('Server'));
+  const options = { root: f.privateRoot, project: 'Atlas', repositories: [server] };
+  const beacon = f.product('Beacon', [f.repo('Remote')]);
+  const preview = planBulk(options);
+  assert.throws(() => saveBulk({ ...options, repositories: [{ ...server, base: 'other' }] }, preview), /確認後/);
+  const [project] = f.read();
+  writeFileSync(join(f.dir, files[0]), `${project}\n架空の追記\n`);
+  assert.throws(() => saveBulk(options, preview), /確認後/);
+  const before = f.read();
+  const updated = planBulk(options);
+  task(beacon, '`Remote`');
+  assert.throws(() => saveBulk(options, updated), /確認後/);
+  assert.deepEqual(f.read(), before);
+});
+
+test('復旧しようとする行を進行中の票が参照すれば両台帳を保持する', async (t) => {
+  const f = fixture(t);
+  const { planBulk, saveBulk, planRestore, saveRestore } = await import('../tools/repositories.mjs');
+  const server = registration(f.repo('Server'));
+  const options = { root: f.privateRoot, project: 'Atlas', repositories: [server] };
+  saveBulk(options, planBulk(options));
+  const preview = planRestore(options);
+  const before = f.read();
+  task(f.dir, `\`${server.selector}\``);
+  assert.throws(() => saveRestore(options, preview), /進行中.*参照/);
+  assert.throws(() => planRestore(options), /進行中.*参照/);
+  assert.deepEqual(f.read(), before);
+});
 
 test('追加は既定で差分だけを表示し、yes が入力済みでも保存しない', (t) => {
   const f = fixture(t);

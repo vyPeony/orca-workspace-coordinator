@@ -102,7 +102,7 @@ export function readLedgers(project: string, repositories: string, scope: {id: s
 
 type Ledgers = ReturnType<typeof readLedgers>;
 
-type Repository = { name: string; path: string; base: string | undefined };
+type Repository = { name: string; path: string; base: string | undefined; repoId?: string; selector?: string };
 type Operation = { kind: 'add'; repository: Repository } | { kind: 'move'; path: string; to: string } | { kind: 'remove'; path: string };
 
 function editRow(row: Ledgers['target'], cell: number, value: string, preservePadding = false) {
@@ -113,15 +113,8 @@ function editRow(row: Ledgers['target'], cell: number, value: string, preservePa
 }
 
 export function planEdits(ledgers: Ledgers, operation: Operation) {
-  const { target, targets, separator, entries } = ledgers;
-  if (operation.kind === 'add') {
-    const preceding = entries.at(-1)?.row ?? separator;
-    const eol = /\r?\n$/.exec(preceding.raw)?.[0];
-    const newline = eol ?? /\r?\n$/.exec(separator.raw)?.[0] ?? '\n';
-    const row = fillRepositories('| 未確認 | 未確認 | | | 未確認 | 未確認 | 未確認 | 未確認 | |', [operation.repository]);
-    return [editRow(target, 1, [...targets, operation.repository.name].map(code).join('、')),
-      { offset: preceding.offset + preceding.raw.length, before: '', after: eol ? row + newline : newline + row }];
-  }
+  const { target, targets, entries } = ledgers;
+  if (operation.kind === 'add') return planAdditions(ledgers, [operation.repository]);
   const entry = entries.find(({path}) => path === operation.path);
   if (!entry) throw new Error('台帳内に指定パスがありません。');
   if (operation.kind === 'move') {
@@ -129,6 +122,16 @@ export function planEdits(ledgers: Ledgers, operation: Operation) {
   }
   return [editRow(target, 1, targets.filter((name) => name !== entry.name).map(code).join('、')),
     { offset: entry.row.offset, before: entry.row.raw, after: '' }];
+}
+
+export function planAdditions({ target, targets, separator, entries }: Ledgers, repositories: Repository[]) {
+  const preceding = entries.at(-1)?.row ?? separator;
+  const eol = /\r?\n$/.exec(preceding.raw)?.[0];
+  const newline = eol ?? /\r?\n$/.exec(separator.raw)?.[0] ?? '\n';
+  const rows = fillRepositories('| 未確認 | 未確認 | | | 未確認 | 未確認 | 未確認 | 未確認 | |', repositories)
+    .replaceAll('\n', newline);
+  return [editRow(target, 1, [...targets, ...repositories.map(({name}) => name)].map(code).join('、'), targets.length > 0),
+    { offset: preceding.offset + preceding.raw.length, before: '', after: eol ? rows + newline : newline + rows }];
 }
 
 export function applyEdit(text: string, edit: { offset: number; before: string; after: string }) {
