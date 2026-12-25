@@ -26,9 +26,10 @@ const REQUIRED = [
   'tools/check-model.mjs', 'dist/catalog.mjs', 'templates/bot/SOUL.md',
   ...['ARCHITECTURE', 'DECISION', 'PROJECT', 'REPOSITORIES', 'TASK'].map((name) => `templates/workspace/${name}.md`),
 ];
-const HELP = `使い方: 配布専用 Clone のルートで node tools/update.mjs [--check | --rollback | --help]
+const HELP = `使い方: 配布専用 Clone のルートで node tools/update.mjs [--check | --expect SHA | --rollback | --help]
   指定なし   origin/main を確認し、早送りだけで更新（巻き戻し中は main に復帰）
-  --check    main を取得して差分を表示（Git オブジェクトと FETCH_HEAD のみ更新）
+  --check    main を取得して差分と版固定コマンドを表示（Git オブジェクトと FETCH_HEAD のみ更新）
+  --expect SHA  取得した main が指定した完全 SHA（小文字の16進数40桁）と一致する場合だけ更新
   --rollback 最後の更新直前の版へ一回だけ移動（通信なし、detached HEAD）
   --help     この説明を表示
 更新対象はこのスクリプトを含む配布フォルダだけです。
@@ -108,7 +109,9 @@ export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, outpu
   const nodeIssue = runtime.nodeIssue(process.version);
   if (nodeIssue) stop(nodeIssue);
   if (args.length === 1 && args[0] === '--help') return output(HELP);
-  if (args.length > 1 || (args.length && !['--check', '--rollback'].includes(args[0]))) {
+  const expected = args[0] === '--expect' && args.length === 2 && typeof args[1] === 'string'
+    && args[1].length === 40 && /^[0-9a-f]{40}$/.test(args[1]) ? args[1] : '';
+  if (!expected && (args.length > 1 || (args.length && !['--check', '--rollback'].includes(args[0])))) {
     stop('引数が不正です。--help を参照してください。');
   }
 
@@ -143,13 +146,13 @@ export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, outpu
   try {
     const pending = journalStatus(dotGit);
     if (pending) diagnose(pending, false);
-    return runInClone(args, cwd, dotGit, repoUrl, output, { fetchTimeoutMs });
+    return runInClone(args, cwd, dotGit, repoUrl, output, { expected, fetchTimeoutMs });
   } finally {
     release();
   }
 }
 
-function runInClone(args, cwd, dotGit, repoUrl, output, { diagnosis, fetchTimeoutMs } = {}) {
+function runInClone(args, cwd, dotGit, repoUrl, output, { diagnosis, expected, fetchTimeoutMs } = {}) {
   if (!metadata(join(dotGit, 'config'))?.isFile() || metadata(join(dotGit, 'commondir'))) {
     stop('配布専用 Clone のルートで実行してください（ZIP・リンクされた Worktree は対象外）。');
   }
@@ -357,10 +360,14 @@ function runInClone(args, cwd, dotGit, repoUrl, output, { diagnosis, fetchTimeou
   if (fetch.status === 126) stop('取得プロセスの停止を確認できません。再実行せず、Git の実行状態を確認してください。');
   if (fetch.status !== 0) stop('Git の取得を実行できませんでした。');
   const target = oid('FETCH_HEAD');
+  if (expected && target !== expected) {
+    stop('取得した main が指定した版と一致しません。再度 node ./tools/update.mjs --check で確認してください。');
+  }
   if (!ancestor(tracking, target)) stop('配布元の main が早送りできない形で変更されています。');
   inspectTree(target, { candidate: true });
   summarize(head, target);
-  if (args[0] === '--check' || (!detached && main === target)) return;
+  if (args[0] === '--check') return output(`node ./tools/update.mjs --expect ${target}`);
+  if (!detached && main === target) return;
 
   unchanged();
   if (detached) {

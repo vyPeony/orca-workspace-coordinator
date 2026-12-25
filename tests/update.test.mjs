@@ -859,7 +859,9 @@ test('Windows 既定相当の system core.autocrlf で作成された CRLF を�
   const cfg = join(f.root, 'system.cfg');
   git(f.root, 'config', '--file', cfg, 'core.autocrlf', 'true');
   const before = process.env.GIT_CONFIG_SYSTEM;
+  const noSystem = process.env.GIT_CONFIG_NOSYSTEM;
   process.env.GIT_CONFIG_SYSTEM = cfg;
+  process.env.GIT_CONFIG_NOSYSTEM = '0'; // 架空の system.cfg だけを有効にする。
   try {
     rmSync(f.repo, { recursive: true });
     git(f.root, '-c', 'core.autocrlf=true', 'clone', f.origin, f.repo);
@@ -867,10 +869,12 @@ test('Windows 既定相当の system core.autocrlf で作成された CRLF を�
     assert.match(readFileSync(file, 'utf8'), /\r\n$/);
     utimesSync(file, 100, 100);
     f.run('--check');
-    assert.match(f.logs.at(-1), /変更なし/);
+    assert.deepEqual(f.logs, ['変更なし。', `node ./tools/update.mjs --expect ${f.old}`]);
   } finally {
     if (before === undefined) delete process.env.GIT_CONFIG_SYSTEM;
     else process.env.GIT_CONFIG_SYSTEM = before;
+    if (noSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+    else process.env.GIT_CONFIG_NOSYSTEM = noSystem;
   }
 });
 
@@ -895,6 +899,77 @@ test('main だけを取得し、別のブランチや main のタグを追跡し
   assert.equal(git(f.repo, 'for-each-ref', 'refs/remotes/origin/other', 'refs/tags'), '');
 });
 
+test('確認で表示した完全 SHA を指定して、その版へ更新できる', (t) => {
+  const f = fixture(t);
+  put(f.source, 'README.md', '二版\n');
+  const latest = f.publish();
+  f.run('--check');
+  const line = f.logs.at(-1);
+  assert.equal(line, `node ./tools/update.mjs --expect ${latest}`);
+  f.run(...line.split(' ').slice(2));
+  assert.equal(f.head(), latest);
+  assert.equal(f.branch(), 'main');
+  assert.equal(readFileSync(join(f.repo, 'README.md'), 'utf8'), '二版\n');
+});
+
+function pinnedUpdateState(f) {
+  return [...distributionState(f), readFileSync(join(f.repo, 'README.md'), 'utf8')];
+}
+
+test('確認後に main が進んだら拒否し、再確認した版なら更新できる', (t) => {
+  const f = fixture(t);
+  put(f.source, 'README.md', '二版\n');
+  const second = f.publish();
+  f.run('--check');
+  const before = pinnedUpdateState(f);
+  put(f.source, 'README.md', '三版\n');
+  const third = f.publish();
+  const logCount = f.logs.length;
+  assert.throws(() => f.run('--expect', second), /一致しません.*--check/);
+  assert.equal(git(f.repo, 'rev-parse', 'FETCH_HEAD'), third);
+  assert.deepEqual(pinnedUpdateState(f), before);
+  assert.equal(f.logs.length, logCount);
+  f.run('--check');
+  assert.equal(f.logs.at(-1), `node ./tools/update.mjs --expect ${third}`);
+  f.run('--expect', third);
+  assert.equal(f.head(), third);
+  assert.equal(readFileSync(join(f.repo, 'README.md'), 'utf8'), '三版\n');
+});
+
+test('配布元 main が巻き戻された場合も、版不一致を先に知らせて切り戻し状態を保持する', (t) => {
+  const f = fixture(t);
+  put(f.source, 'README.md', '二版\n');
+  const second = f.publish();
+  f.run();
+  f.run('--rollback');
+  f.run('--check');
+  const before = pinnedUpdateState(f);
+  git(f.origin, 'update-ref', 'refs/heads/main', f.old);
+  assert.throws(() => f.run('--expect', second), /一致しません.*--check/);
+  assert.deepEqual(pinnedUpdateState(f), before);
+  assert.throws(() => f.run('--expect', f.old), /早送りできない/);
+  assert.deepEqual(pinnedUpdateState(f), before);
+  git(f.origin, 'update-ref', 'refs/heads/main', second);
+  f.run('--check');
+  f.run('--expect', second);
+  assert.equal(f.head(), second);
+  assert.equal(f.branch(), 'main');
+  assert.equal(git(f.repo, 'for-each-ref', refs), '');
+});
+
+test('--expect の短縮・不正 SHA と混在引数は取得前に拒否する', (t) => {
+  const f = fixture(t);
+  for (const args of [
+    ['--expect'], ['--expect', f.old.slice(0, 12)], ['--expect', `${f.old.slice(1)}g`],
+    ['--expect', `${f.old}\n`], ['--expect', 'A'.repeat(40)], ['--expect', 'HEAD'], [`--expect=${f.old}`],
+    ['--expect', f.old, '--check'], ['--rollback', '--expect', f.old],
+    ['--expect', f.old, '--expect', f.old], ['--help', '--expect', f.old],
+  ]) {
+    assert.throws(() => f.run(...args), /引数が不正/);
+    assert.ok(!existsSync(join(f.repo, '.git', 'FETCH_HEAD')));
+  }
+  assert.equal(f.head(), f.old);
+});
 test('Git の前提不足では版照会だけで停止し、更新・確認・巻き戻しは何も書かない', { skip: process.platform === 'win32' }, (t) => {
   const f = fixture(t);
   put(f.source, 'README.md', '新版の架空ファイル\n');
