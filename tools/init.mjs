@@ -10,6 +10,7 @@ import runtime from './runtime.cjs';
 import { findGit, gitMinimum, isolatedGitEnv, requireGit } from './git-prerequisite.mjs';
 import { readCatalogIds } from '../dist/catalog.mjs';
 import { fillProject, fillRepositories, isModelId, isProjectId, isSafeCell, isSafeComponent } from '../dist/init.mjs';
+import { acquireDistributionLock } from './distribution-lock.mjs';
 
 const realpath = realpathSync.native;
 const distribution = realpath(fileURLToPath(new URL('../', import.meta.url)));
@@ -395,7 +396,7 @@ function distributionVersion(templates) {
     git(distribution, 'rev-parse', '--verify', 'HEAD');
   if (head && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head)) return `Git HEAD: \`${head}\``;
   const hash = createHash('sha256');
-  const files = ['tools/init.mjs', 'tools/runtime.cjs', 'tools/git-prerequisite.mjs', 'dist/init.mjs', 'dist/catalog.mjs'];
+  const files = ['tools/init.mjs', 'tools/distribution-lock.mjs', 'tools/runtime.cjs', 'tools/git-prerequisite.mjs', 'dist/init.mjs', 'dist/catalog.mjs'];
   const inputs = [
     ...files.map((name) => [name, readFileSync(join(distribution, name))]),
     ...filenames.map((name, index) => [`templates/workspace/${name}`, templates[index]]),
@@ -418,7 +419,8 @@ Node.js ${runtime.nodeMinimum} 以上の正式版が必要です。台帳操作�
 Git ルートは1行に1件入力し、空行で終了します。パスはローカルの絶対パスを指定してください。
 パスを囲む二重引用符はそのまま貼り付けられます。
 プレビューの後に yes と入力すると、入力した Git ルートと保存先を再確認し、非公開ルートの Projects 配下に台帳2枚を新規作成します。
---dry-run は台帳の全文を表示するだけで、書き込みません。既存の製品フォルダは上書きしません。
+--dry-run は台帳の全文を表示し、台帳を書き込みません。既存の製品フォルダは上書きしません。
+配布専用 Clone では、プレビュー中も更新・初期化の同時実行を拒否します。
 保存は Windows または Linux に対応します。Linux では /usr/bin/python3 と renameat2(RENAME_NOREPLACE) に対応した環境が必要です。
 --orca は入力した Git ルートだけをローカル Orca に照会し、repo ID とセレクターを確認します。yes の後に同じ CLI で再照会します。--dry-run と併用できます。
 --orca-cli <絶対パス> は Linux 専用。--orca と併用し、信頼できる orca-ide を明示します。Windows は PATH 上の orca.exe のみです。
@@ -446,7 +448,17 @@ Git ルートは1行に1件入力し、空行で終了します。パスはロ�
   }
   if (orcaPath && !flags.has('--orca')) throw new Error('--orca-cli は --orca と併用してください。');
   if (modelAgent && !flags.has('--orca')) throw new Error('--select-model は --orca と併用してください。');
-  const explicitExecutable = orcaPath && explicitOrcaExecutable(orcaPath);
+  const dotGit = join(distribution, '.git');
+  const release = entry(dotGit)?.isDirectory() ? acquireDistributionLock(dotGit) : undefined;
+  try {
+    const explicitExecutable = orcaPath && explicitOrcaExecutable(orcaPath);
+    await runInitialization(flags, explicitExecutable, modelAgent, menu);
+  } finally {
+    release?.();
+  }
+}
+
+async function runInitialization(flags, explicitExecutable, modelAgent, menu) {
   let dryRun = flags.has('--dry-run');
   const checkGitPrerequisite = () => {
     const cwd = process.cwd();

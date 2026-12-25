@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { acquireDistributionLock } from './distribution-lock.mjs';
 import runtime from './runtime.cjs';
 import { findGit, gitMinimum, isolatedGitEnv, requireGit } from './git-prerequisite.mjs';
 
@@ -12,6 +13,7 @@ const PREVIOUS = 'refs/orca-workspace-coordinator/previous';
 const UPDATED = 'refs/orca-workspace-coordinator/updated';
 const ROLLED_BACK = 'refs/orca-workspace-coordinator/rolled-back';
 const TOOL = 'tools/update.mjs';
+const LOCK_MODULE = 'tools/distribution-lock.mjs';
 const LAUNCHERS = ['Setup.cmd', 'Update.cmd', 'Rollback.cmd'];
 const DOCTOR = ['Doctor.cmd', 'tools/doctor.mjs', 'dist/doctor.mjs'];
 const RUNTIME_FILES = ['tools/runtime.cjs', 'tools/git-prerequisite.mjs'];
@@ -28,7 +30,7 @@ const HELP = `使い方: 配布専用 Clone のルートで node tools/update.mj
   --help     この説明を表示
 更新対象はこのスクリプトを含む配布フォルダだけです。
 ZIP・開発用・個人データのある Clone では使わないでください。通常の完全 Clone と Git ${gitMinimum} 以上・Node.js ${runtime.nodeMinimum} 以上の正式版が必要です。
-他の Git 操作やファイル編集と同時に実行しないでください。
+同じ Clone で別の更新・初期化が進行中なら中止します。他の Git 操作やファイル編集とは同時に実行しないでください。
 旧版にこのツールがない場合や更新の中断で記録が残らない場合は巻き戻しできません。
 配布物の互換性や内容の安全性は保証しません。`;
 
@@ -54,8 +56,19 @@ export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, outpu
 
   cwd = realpathSync(cwd);
   const dotGit = join(cwd, '.git');
-  if (!metadata(dotGit)?.isDirectory() || !metadata(join(dotGit, 'config'))?.isFile()
-      || metadata(join(dotGit, 'commondir'))) stop('配布専用 Clone のルートで実行してください（ZIP・リンクされた Worktree は対象外）。');
+  if (!metadata(dotGit)?.isDirectory()) stop('配布専用 Clone のルートで実行してください（ZIP・リンクされた Worktree は対象外）。');
+  const release = acquireDistributionLock(dotGit);
+  try {
+    return runLockedUpdate(args, cwd, dotGit, repoUrl, output);
+  } finally {
+    release();
+  }
+}
+
+function runLockedUpdate(args, cwd, dotGit, repoUrl, output) {
+  if (!metadata(join(dotGit, 'config'))?.isFile() || metadata(join(dotGit, 'commondir'))) {
+    stop('配布専用 Clone のルートで実行してください（ZIP・リンクされた Worktree は対象外）。');
+  }
   const fetchHead = metadata(join(dotGit, 'FETCH_HEAD'));
   if (fetchHead && !fetchHead.isFile()) stop('通常ファイルではない FETCH_HEAD が見つかりました。');
   if (['shallow', 'info/grafts', 'objects/info/alternates'].some((path) => metadata(join(dotGit, path)))) {
@@ -150,6 +163,7 @@ export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, outpu
       if (!directory) files.add(path);
     }
     const missing = REQUIRED.filter((file) => (needsUpdater || file !== TOOL) && !files.has(file));
+    if (candidate && !files.has(LOCK_MODULE)) missing.push(LOCK_MODULE);
     // 旧版に限り、各組が一式未導入なら許容する。
     for (const group of [LAUNCHERS, DOCTOR, RUNTIME_FILES]) {
       if (candidate || group.some((file) => files.has(file))) {

@@ -37,7 +37,8 @@ const rows = (md) => md.split('\n').filter((line) => line.startsWith('|')).map((
 
 function zipCopy(parent) {
   const distribution = join(parent, '別の 配布物');
-  for (const file of ['tools/init.mjs', 'tools/runtime.cjs', 'tools/git-prerequisite.mjs', 'dist/init.mjs', 'dist/catalog.mjs', 'templates/workspace/PROJECT.md', 'templates/workspace/REPOSITORIES.md']) {
+  for (const file of ['tools/init.mjs', 'tools/distribution-lock.mjs', 'tools/runtime.cjs', 'tools/git-prerequisite.mjs', 'dist/init.mjs', 'dist/catalog.mjs',
+    'templates/workspace/PROJECT.md', 'templates/workspace/REPOSITORIES.md']) {
     cpSync(join(source, file), join(distribution, file));
   }
   return distribution;
@@ -134,7 +135,7 @@ test('--menu の終了・不正な番号・EOF は台帳入力に進まない', 
   assert.deepEqual(readdirSync(f.privateRoot), []);
 });
 
-function interceptSecondWrite(f, action) {
+function interceptSecondWrite(f, action, { cli } = {}) {
   const preload = join(f.root, 'intercept-write.cjs');
   writeFileSync(preload, `
     const fs = require('node:fs');
@@ -146,17 +147,19 @@ function interceptSecondWrite(f, action) {
     };
     require('node:module').syncBuiltinESMExports();
   `);
-  return run(f, { env: { NODE_OPTIONS: `--require="${preload}"`, OWC_TEST_PROJECTS: join(f.privateRoot, 'Projects') } });
+  return run(f, { cli, env: { NODE_OPTIONS: `--require="${preload}"`, OWC_TEST_PROJECTS: join(f.privateRoot, 'Projects') } });
 }
 
 test('2枚目の部分書き込みで強制終了しても、同じ製品 ID で再実行できる', (t) => {
   const f = fixture(t);
+  // 強制終了時の配布 Clone のロック保持は更新側で別に検証する。
+  const cli = join(zipCopy(f.root), 'tools', 'init.mjs');
   const projects = join(f.privateRoot, 'Projects');
   const dest = join(projects, '架空製品');
   const interrupted = interceptSecondWrite(f, `
     write(path, data.slice(0, 12), options);
     process.exit(85);
-  `);
+  `, { cli });
   assert.equal(interrupted.status, 85, interrupted.stderr);
   assert.doesNotMatch(interrupted.stdout, /作成しました/);
 
@@ -168,7 +171,7 @@ test('2枚目の部分書き込みで強制終了しても、同じ製品 ID で
   const partial = readFileSync(join(pendingDir, 'REPOSITORIES.md'), 'utf8');
   assert.equal(partial.length, 12);
 
-  const retry = run(f);
+  const retry = run(f, { cli });
   assert.equal(retry.status, 0, retry.stderr);
   assert.notEqual(pendingDir, dest);
   assert.deepEqual(readdirSync(dest).sort(), ['PROJECT.md', 'REPOSITORIES.md']);

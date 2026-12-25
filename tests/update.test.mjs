@@ -1,19 +1,21 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { runUpdate } from '../tools/update.mjs';
 const refs = 'refs/orca-workspace-coordinator';
 const launchers = ['Setup.cmd', 'Update.cmd', 'Rollback.cmd'];
 const doctor = ['Doctor.cmd', 'tools/doctor.mjs', 'dist/doctor.mjs'];
+const lockModule = 'tools/distribution-lock.mjs';
 const runtimeFiles = ['tools/runtime.cjs', 'tools/git-prerequisite.mjs'];
 const essentials = [
   ...launchers, ...doctor, ...runtimeFiles,
-  'README.md', 'docs/update.md', 'tools/update.mjs', 'tools/init.mjs', 'dist/init.mjs',
+  'README.md', 'docs/update.md', 'tools/update.mjs', lockModule, 'tools/init.mjs', 'dist/init.mjs',
   'tools/check-model.mjs', 'dist/catalog.mjs', 'templates/bot/SOUL.md',
   ...['ARCHITECTURE', 'DECISION', 'PROJECT', 'REPOSITORIES', 'TASK'].map((name) => `templates/workspace/${name}.md`),
 ];
@@ -27,7 +29,7 @@ const put = (root, path, contents = '架空の配布ファイル\n') => {
   writeFileSync(join(root, path), contents);
 };
 
-function fixture(t, { oldUpdater = true, oldMissing = [] } = {}) {
+function fixture(t, { oldUpdater = true, oldMissing = [], realTools = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), '配布 更新-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, 'source');
@@ -57,6 +59,12 @@ function fixture(t, { oldUpdater = true, oldMissing = [] } = {}) {
   }
   for (const file of essentials) {
     if ((file !== 'tools/update.mjs' || oldUpdater) && !oldMissing.includes(file)) put(source, file);
+  }
+  if (realTools) {
+    for (const file of ['tools/update.mjs', 'tools/init.mjs', lockModule, ...runtimeFiles, 'dist/init.mjs', 'dist/catalog.mjs',
+      'templates/workspace/PROJECT.md', 'templates/workspace/REPOSITORIES.md']) {
+      copyFileSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), join(source, file));
+    }
   }
   put(source, '.gitignore', 'ignored/\n');
   const old = publish();
@@ -171,6 +179,201 @@ test('予約名と似ている通常名は更新できる', (t) => {
   for (const path of paths) assert.ok(existsSync(join(f.repo, path)));
 });
 
+test('ロックモジュールのない取得先は作業ツリーと ref を変えずに拒否する', (t) => {
+  const f = fixture(t);
+  put(f.source, 'README.md', '二版\n');
+  f.publish();
+  f.run(); // 既存の管理 ref も保持することを確認する。
+  rmSync(join(f.source, lockModule));
+  f.publish();
+  rejectsCandidate(f, /必須ファイル.*tools\/distribution-lock\.mjs/);
+  assert.ok(existsSync(join(f.repo, lockModule)));
+});
+
+const busy = /別の更新または初期化/;
+const confirm = '作成する場合は yes と入力してください:';
+
+function overlapFixture(t) {
+  const f = fixture(t, { realTools: true });
+  const privateRoot = join(f.root, 'Private');
+  const product = join(f.root, 'Product');
+  const project = join(privateRoot, 'Projects', 'Atlas');
+  git(f.root, 'init', product);
+  const env = { ...fixtureEnv, HOME: f.root, USERPROFILE: f.root,
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  // 公式 URL を使う CLI は呼ばず、既存のローカル配布元注入で同じ更新処理を実行する。
+  const updater = (args = []) => ['--input-type=module', '-e', `
+    import { runUpdate } from ${JSON.stringify(pathToFileURL(join(f.repo, 'tools/update.mjs')).href)};
+    try {
+      runUpdate(${JSON.stringify(args)}, { cwd: ${JSON.stringify(f.repo)}, repoUrl: ${JSON.stringify(f.origin)} });
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+  `];
+  const initializer = (args = []) => [join(f.repo, 'tools/init.mjs'), ...args];
+  const input = [privateRoot, 'Atlas', 'vendor/model-1', product, '', ''].join('\n');
+  const runNode = (args, input) => spawnSync(process.execPath, args, {
+    cwd: f.root, env, input, timeout: 5000, encoding: 'utf8',
+  });
+  return { ...f, env, privateRoot, project, updater, initializer, input, runNode,
+    lock: join(f.repo, '.git', 'owc-operation.lock') };
+}
+
+function startNode(t, f, args, marker) {
+  const child = spawn(process.execPath, args, { cwd: f.root, env: f.env });
+  t.after(() => child.kill());
+  child.stdin.on('error', () => {}); // 子の異常終了は close で判定する。
+  let stdout = '';
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (text) => { stderr += text; });
+  const closed = once(child, 'close').then(([status]) => ({ status, stdout, stderr }));
+  const ready = Promise.race([
+    new Promise((resolve) => child.stdout.setEncoding('utf8').on('data', (text) => {
+      stdout += text;
+      if (stdout.includes(marker)) resolve();
+    })),
+    closed.then(({ status }) => assert.fail(`待機点に到達せず終了: ${status}\n${stderr}`)),
+  ]);
+  return { child, ready, closed };
+}
+
+test('初期化の確認待ち中は別プロセスの更新・確認・巻き戻しを拒否する', { timeout: 15000 }, async (t) => {
+  const f = overlapFixture(t);
+  const path = 'templates/workspace/PROJECT.md';
+  put(f.source, path, `${readFileSync(join(f.source, path), 'utf8')}\n新版の目印\n`);
+  const latest = f.publish();
+  const first = startNode(t, f, f.initializer(), confirm);
+  first.child.stdin.write(f.input);
+  await first.ready;
+  for (const args of [[], ['--check'], ['--rollback']]) {
+    const result = f.runNode(f.updater(args));
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, busy);
+  }
+  assert.equal(f.head(), f.old);
+  assert.equal(git(f.repo, 'rev-parse', 'origin/main'), f.old);
+  assert.equal(git(f.repo, 'for-each-ref', refs), '');
+  assert.ok(!existsSync(join(f.repo, '.git', 'FETCH_HEAD')));
+  assert.ok(!existsSync(f.privateRoot));
+
+  first.child.stdin.end('yes\n');
+  const result = await first.closed;
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(!existsSync(f.lock));
+  assert.deepEqual(readdirSync(f.project).sort(), ['PROJECT.md', 'REPOSITORIES.md']);
+  const ledger = join(f.project, 'PROJECT.md');
+  const before = readFileSync(ledger, 'utf8');
+  assert.ok(before.includes(`Git HEAD: \`${f.old}\``));
+  assert.doesNotMatch(before, /新版の目印/);
+
+  const update = f.runNode(f.updater());
+  assert.equal(update.status, 0, update.stderr);
+  assert.equal(f.head(), latest);
+  assert.equal(git(f.repo, 'rev-parse', `${refs}/previous`), f.old);
+  assert.equal(git(f.repo, 'rev-parse', `${refs}/updated`), latest);
+  assert.equal(readFileSync(ledger, 'utf8'), before);
+  assert.ok(!existsSync(f.lock));
+});
+
+test('管理 ref の書き込み直前まで別プロセスの初期化と更新を拒否する', { timeout: 15000 }, async (t) => {
+  const f = overlapFixture(t);
+  for (const name of ['PROJECT.md', 'REPOSITORIES.md']) {
+    const path = `templates/workspace/${name}`;
+    put(f.source, path, `${readFileSync(join(f.source, path), 'utf8')}\n新版の目印\n`);
+  }
+  const latest = f.publish();
+  const preload = join(f.root, 'pause-update.cjs');
+  const marker = 'fixture: 管理 ref 待機中';
+  writeFileSync(preload, `
+    const cp = require('node:child_process');
+    const { readSync, writeSync } = require('node:fs');
+    const realSpawn = cp.spawnSync;
+    cp.spawnSync = (file, args, options) => {
+      if (args.includes('update-ref') && args.includes('--stdin')) {
+        writeSync(1, ${JSON.stringify(`${marker}\n`)});
+        if (readSync(0, Buffer.alloc(1)) !== 1) throw new Error('fixture: 確認入力なし');
+      }
+      return realSpawn(file, args, options);
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+  const first = startNode(t, f, ['--require', preload, ...f.updater()], marker);
+  await first.ready;
+  assert.equal(f.head(), latest);
+  assert.equal(git(f.repo, 'for-each-ref', refs), '');
+  for (const args of [[], ['--dry-run']]) {
+    const result = f.runNode(f.initializer(args), `${f.input}yes\n`);
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, busy);
+    assert.equal(result.stdout, '');
+  }
+  for (const args of [[], ['--check']]) {
+    const result = f.runNode(f.updater(args));
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, busy);
+  }
+  assert.equal(f.head(), latest);
+  assert.equal(git(f.repo, 'for-each-ref', refs), '');
+  assert.ok(!existsSync(f.privateRoot));
+
+  first.child.stdin.end('y');
+  const result = await first.closed;
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(!existsSync(f.lock));
+  assert.equal(git(f.repo, 'rev-parse', 'main', 'origin/main', `${refs}/previous`, `${refs}/updated`),
+    [latest, latest, f.old, latest].join('\n'));
+  assert.equal(git(f.repo, 'for-each-ref', `${refs}/rolled-back`), '');
+  assert.equal(git(f.repo, 'status', '--porcelain'), '');
+
+  const init = f.runNode(f.initializer(), `${f.input}yes\n`);
+  assert.equal(init.status, 0, init.stderr);
+  assert.deepEqual(readdirSync(f.project).sort(), ['PROJECT.md', 'REPOSITORIES.md']);
+  const project = readFileSync(join(f.project, 'PROJECT.md'), 'utf8');
+  assert.ok(project.includes(`Git HEAD: \`${latest}\``));
+  assert.match(project, /新版の目印/);
+  assert.match(readFileSync(join(f.project, 'REPOSITORIES.md'), 'utf8'), /新版の目印/);
+  assert.ok(!existsSync(f.lock));
+});
+
+test('初期化が強制終了して残したロックは次回の更新・初期化でも削除しない', { timeout: 15000 }, async (t) => {
+  const f = overlapFixture(t);
+  const first = startNode(t, f, f.initializer(), '非公開ルート（絶対パス');
+  await first.ready;
+  first.child.kill('SIGKILL');
+  await first.closed;
+  assert.ok(existsSync(f.lock));
+  for (const args of [f.updater(['--check']), f.initializer()]) {
+    const result = f.runNode(args, `${f.input}yes\n`);
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, busy);
+    assert.ok(existsSync(f.lock));
+  }
+  assert.ok(!existsSync(f.privateRoot));
+  assert.ok(!existsSync(join(f.repo, '.git', 'FETCH_HEAD')));
+});
+
+test('初期化の中止・入力エラー・ドライランはロックを解放し台帳を作らない', (t) => {
+  const f = overlapFixture(t);
+  const canceled = f.runNode(f.initializer(), `${f.input}no\n`);
+  assert.equal(canceled.status, 0, canceled.stderr);
+  assert.match(canceled.stdout, /中止しました/);
+  assert.ok(!existsSync(f.lock));
+  const invalid = f.runNode(f.initializer(), '');
+  assert.equal(invalid.status, 1, invalid.stdout);
+  assert.match(invalid.stderr, /入力が終了/);
+  assert.ok(!existsSync(f.lock));
+  const preview = f.runNode(f.initializer(['--dry-run']), f.input);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stdout, /--- PROJECT\.md ---[\s\S]*--- REPOSITORIES\.md ---[\s\S]*ドライラン/);
+  assert.ok(!existsSync(f.lock));
+  assert.ok(!existsSync(f.privateRoot));
+});
+
 test('確認はチェックアウトせず、更新と再実行は正確な差分を表示する', (t) => {
   const f = fixture(t);
   put(f.source, 'templates/bot/SOUL.md', '改訂版\n');
@@ -192,8 +395,9 @@ test('確認はチェックアウトせず、更新と再実行は正確な差�
   assert.match(f.logs.at(-1), /変更なし/);
 });
 
-test('巻き戻しはオフラインで一度だけ実行し、次回更新は main に復帰する', (t) => {
-  const f = fixture(t);
+test('ロック導入前の版へもオフラインで一度だけ巻き戻し、次回更新で main に復帰する', (t) => {
+  const f = fixture(t, { oldMissing: [lockModule] });
+  put(f.source, lockModule);
   put(f.source, 'README.md', '改訂版\n');
   const latest = f.publish();
   f.run();
@@ -202,6 +406,7 @@ test('巻き戻しはオフラインで一度だけ実行し、次回更新は m
   f.run('--rollback');
   assert.equal(f.head(), f.old);
   assert.equal(f.branch(), '');
+  assert.ok(!existsSync(join(f.repo, lockModule)));
   assert.equal(git(f.repo, 'rev-parse', 'main'), latest);
   assert.throws(() => f.run('--rollback'), /巻き戻し/);
   renameSync(offlineOrigin, f.origin);
@@ -211,6 +416,7 @@ test('巻き戻しはオフラインで一度だけ実行し、次回更新は m
   f.run();
   assert.equal(f.head(), latest);
   assert.equal(f.branch(), 'main');
+  assert.ok(existsSync(join(f.repo, lockModule)));
 });
 
 test('新版なしで main に復帰した後は同じ更新を再度巻き戻せない', (t) => {
@@ -391,6 +597,7 @@ test('実 CLI は非公式 origin を受け付けず、--help に通信は不要
   const f = fixture(t);
   const script = join(f.repo, 'tools', 'update.mjs');
   copyFileSync(fileURLToPath(new URL('../tools/update.mjs', import.meta.url)), script);
+  copyFileSync(fileURLToPath(new URL(`../${lockModule}`, import.meta.url)), join(f.repo, lockModule));
   for (const name of ['runtime.cjs', 'git-prerequisite.mjs']) {
     copyFileSync(fileURLToPath(new URL(`../tools/${name}`, import.meta.url)), join(dirname(script), name));
   }
