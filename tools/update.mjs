@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { acquireDistributionLock } from './distribution-lock.mjs';
@@ -8,6 +8,9 @@ import { findGit, gitMinimum, isolatedGitEnv, requireGit } from './git-prerequis
 
 const OFFICIAL = 'https://github.com/vyPeony/orca-workspace-coordinator.git';
 const MAIN = 'refs/heads/main';
+const JOURNAL = 'owc-update.json';
+const COMPLETE = '{"version":1,"state":"complete"}\n';
+const REPAIR = 'Git の状態を変更せず、docs/update.md の「うまくいかない場合」に従って確認してください。';
 const TRACKING = 'refs/remotes/origin/main';
 const PREVIOUS = 'refs/orca-workspace-coordinator/previous';
 const UPDATED = 'refs/orca-workspace-coordinator/updated';
@@ -31,7 +34,8 @@ const HELP = `使い方: 配布専用 Clone のルートで node tools/update.mj
 更新対象はこのスクリプトを含む配布フォルダだけです。
 ZIP・開発用・個人データのある Clone では使わないでください。通常の完全 Clone と Git ${gitMinimum} 以上・Node.js ${runtime.nodeMinimum} 以上の正式版が必要です。
 同じ Clone で別の更新・初期化が進行中なら中止します。他の Git 操作やファイル編集とは同時に実行しないでください。
-旧版にこのツールがない場合や更新の中断で記録が残らない場合は巻き戻しできません。
+未完了の移動記録がある場合は通信や変更をせず診断し、docs/update.md を案内します。
+旧版にこのツールがない場合や管理 ref が未確定の場合は自動で巻き戻しできません。
 配布物の互換性や内容の安全性は保証しません。`;
 
 // 一般的な専用 Clone の設定だけで操作する。外部フィルター・部分 Clone・疎チェックアウト等は非対応。
@@ -45,6 +49,29 @@ const stop = (message) => { throw new Error(message); };
 const metadata = (path) => lstatSync(path, { throwIfNoEntry: false });
 const records = (text) => text.split('\0').slice(0, -1);
 
+function readJournal(dotGit) {
+  if (metadata(join(dotGit, `${JOURNAL}.tmp`))) return {}; // 書き込み途中は判定しない。
+  const path = join(dotGit, JOURNAL);
+  const file = metadata(path);
+  if (!file) return null;
+  if (!file.isFile() || file.size > 4096) return {};
+  const text = readFileSync(path, 'utf8');
+  if (text === COMPLETE) return null;
+  const data = JSON.parse(text);
+  return data?.version === 1 && data.state === 'pending' ? data : {};
+}
+
+function journalStatus(dotGit) {
+  try { return readJournal(dotGit); } catch { return {}; }
+}
+
+function writeJournal(dotGit, text) {
+  const path = join(dotGit, JOURNAL);
+  const pending = `${path}.tmp`;
+  writeFileSync(pending, text, { flag: 'wx', mode: 0o600, flush: true });
+  renameSync(pending, path);
+}
+
 // repoUrl は隔離済みのローカル Git fixture 専用。CLI の URL は引数・環境変数から受け取らない。
 export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, output = console.log } = {}) {
   const nodeIssue = runtime.nodeIssue(process.version);
@@ -57,15 +84,41 @@ export function runUpdate(args, { cwd = process.cwd(), repoUrl = OFFICIAL, outpu
   cwd = realpathSync(cwd);
   const dotGit = join(cwd, '.git');
   if (!metadata(dotGit)?.isDirectory()) stop('配布専用 Clone のルートで実行してください（ZIP・リンクされた Worktree は対象外）。');
-  const release = acquireDistributionLock(dotGit);
+  const lockPresent = () => Boolean(metadata(join(dotGit, 'owc-operation.lock')));
+  function diagnose(record, busy) {
+    let evidence;
+    if (['merge', 'rollback', 'restore'].includes(record.kind)) {
+      try {
+        evidence = runInClone([], cwd, dotGit, repoUrl, output, record);
+        if (JSON.stringify(journalStatus(dotGit)) !== JSON.stringify(record)) evidence = undefined;
+      } catch { /* 記録・Git 状態を確認できない場合は候補を出さない。 */ }
+    }
+    const prefix = busy ? '別の更新または初期化が進行中か、ロックが残っています。\n' : '';
+    const versions = evidence
+      ? `管理 ref の確定前の状態です（実行中の可能性があります）。\n現行版: ${evidence.to}\n直前の復旧先: ${evidence.from}\n`
+      : '更新の中断状態を特定できません。\n';
+    stop(`${prefix}${versions}${REPAIR}`);
+  }
+  const journal = journalStatus(dotGit);
+  if (journal) diagnose(journal, lockPresent());
+  let release;
   try {
-    return runLockedUpdate(args, cwd, dotGit, repoUrl, output);
+    release = acquireDistributionLock(dotGit);
+  } catch (error) {
+    const pending = journalStatus(dotGit);
+    if (pending) diagnose(pending, lockPresent());
+    throw error;
+  }
+  try {
+    const pending = journalStatus(dotGit);
+    if (pending) diagnose(pending, false);
+    return runInClone(args, cwd, dotGit, repoUrl, output);
   } finally {
     release();
   }
 }
 
-function runLockedUpdate(args, cwd, dotGit, repoUrl, output) {
+function runInClone(args, cwd, dotGit, repoUrl, output, diagnosis) {
   if (!metadata(join(dotGit, 'config'))?.isFile() || metadata(join(dotGit, 'commondir'))) {
     stop('配布専用 Clone のルートで実行してください（ZIP・リンクされた Worktree は対象外）。');
   }
@@ -80,6 +133,11 @@ function runLockedUpdate(args, cwd, dotGit, repoUrl, output) {
     if (/^git_/i.test(key) && !/^GIT_CONFIG_(?:GLOBAL|SYSTEM|NOSYSTEM|COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/i.test(key)) delete lookupEnv[key];
   }
   const env = isolatedGitEnv('/dev/null');
+  if (diagnosis) {
+    env.GIT_ALLOW_PROTOCOL = '';
+    lookupEnv.GIT_ALLOW_PROTOCOL = '';
+    lookupEnv.GIT_NO_LAZY_FETCH = '1';
+  }
   lookupEnv.NoDefaultCurrentDirectoryInExePath = '1';
   const flags = ['--no-pager', '--no-optional-locks', '--no-replace-objects',
     '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
@@ -94,7 +152,7 @@ function runLockedUpdate(args, cwd, dotGit, repoUrl, output) {
       encoding: 'utf8', windowsHide: true, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       maxBuffer: 8 * 1024 * 1024, input });
     // Git の出力には個人パスや URL が含まれ得るので、失敗時は操作名だけを表示する。
-    if (result.error || !statuses.includes(result.status)) stop(`Git の ${params[0]} に失敗しました。`);
+    if (result.error || !statuses.includes(result.status) || (diagnosis && result.stderr)) stop(`Git の ${params[0]} に失敗しました。`);
     return result;
   }
   const git = (...params) => command(params).stdout;
@@ -189,6 +247,7 @@ function runLockedUpdate(args, cwd, dotGit, repoUrl, output) {
   const previous = optionalOid(PREVIOUS);
   const updated = optionalOid(UPDATED);
   const rolledBack = optionalOid(ROLLED_BACK);
+  const managed = [previous, updated, rolledBack];
   const absent = '0'.repeat(main.length);
   function updateRefs(...updates) {
     directRefs();
@@ -207,15 +266,46 @@ function runLockedUpdate(args, cwd, dotGit, repoUrl, output) {
     return previous && updated === main && previous !== main
       && optionalOid(`${previous}^{commit}`) === previous && ancestor(previous, main) ? previous : '';
   }
+  if (diagnosis) {
+    const { kind, from, to, tracking: wasTracking, managed: wasManaged } = diagnosis;
+    const full = new RegExp(`^[0-9a-f]{${head.length}}$`);
+    if (typeof from !== 'string' || typeof to !== 'string' || !full.test(from) || !full.test(to)
+        || from === to || head !== to || wasTracking !== tracking
+        || !Array.isArray(wasManaged) || wasManaged.length !== managed.length
+        || !managed.every((value, i) => value === wasManaged[i])
+        || optionalOid('HEAD') !== head || optionalOid(MAIN) !== main || optionalOid(TRACKING) !== tracking) return;
+    if (kind === 'merge') {
+      // 初回には管理 ref がない。祖先であるだけではなく Git の移動元と照合する。
+      if (current !== MAIN || main !== to || tracking !== to || oid('FETCH_HEAD') !== to
+          || optionalOid('ORIG_HEAD') !== from || optionalOid(`${from}^{commit}`) !== from || !ancestor(from, to)
+          || rolledBack || ((previous || updated) && (updated !== from || !previous || previous === from
+            || optionalOid(`${previous}^{commit}`) !== previous || !ancestor(previous, from)))) return;
+    } else if (kind === 'rollback') {
+      if (current || main !== from || savedHead() !== to || rolledBack) return;
+    } else if (kind === 'restore') {
+      if (current !== MAIN || main !== to || savedHead() !== from || rolledBack !== from) return;
+    } else return;
+    inspectTree(from, { needsUpdater: kind !== 'merge' });
+    inspectTree(to, { candidate: kind === 'merge' });
+    unchanged();
+    return { from, to };
+  }
+  function intent(kind, from, to, beforeTracking, beforeManaged) {
+    writeJournal(dotGit, `${JSON.stringify({ version: 1, state: 'pending', kind, from, to,
+      tracking: beforeTracking, managed: beforeManaged })}\n`);
+  }
+  const complete = () => writeJournal(dotGit, COMPLETE);
   if (args[0] === '--rollback') {
     const saved = current === MAIN && !rolledBack ? savedHead() : '';
     if (!saved) stop('管理された更新直後の main からだけ巻き戻しできます。');
     inspectTree(saved);
     summarize(head, saved);
     unchanged();
-    updateRefs(`verify ${PREVIOUS} ${saved}`, `verify ${UPDATED} ${main}`, `create ${ROLLED_BACK} ${saved}`);
+    intent('rollback', head, saved, tracking, managed);
     git('switch', '--detach', '--no-overwrite-ignore', saved);
     if (oid('HEAD') !== saved || branch()) stop('巻き戻し結果を確認できません。');
+    updateRefs(`verify ${PREVIOUS} ${saved}`, `verify ${UPDATED} ${main}`, `create ${ROLLED_BACK} ${saved}`);
+    complete();
     output('配布物を巻き戻しました。次回の通常更新で main に復帰します。');
     return;
   }
@@ -236,12 +326,15 @@ function runLockedUpdate(args, cwd, dotGit, repoUrl, output) {
 
   unchanged();
   if (detached) {
+    intent('restore', head, main, tracking, managed);
     git('switch', '--no-guess', '--no-overwrite-ignore', 'main');
     if (oid('HEAD') !== main || branch() !== MAIN) stop('main への復帰結果を確認できません。');
     updateRefs(`delete ${PREVIOUS} ${previous}`, `delete ${UPDATED} ${updated}`, `delete ${ROLLED_BACK} ${rolledBack}`);
+    complete();
     if (main === target) return output('main に復帰しました。新しい更新はありません。');
   }
   if (target !== tracking) git('update-ref', '--no-deref', TRACKING, target, tracking);
+  intent('merge', main, target, target, detached ? ['', '', ''] : managed);
   git('merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--no-edit', target);
   if (oid('HEAD') !== target || branch() !== MAIN) stop('更新結果を確認できません。');
   updateRefs(
@@ -249,6 +342,7 @@ function runLockedUpdate(args, cwd, dotGit, repoUrl, output) {
     `update ${UPDATED} ${target} ${detached ? absent : updated || absent}`,
     !detached && rolledBack ? `delete ${ROLLED_BACK} ${rolledBack}` : `verify ${ROLLED_BACK} ${absent}`,
   );
+  complete();
   output('更新しました。個人用テンプレートや Bot の設定には反映していません。');
 }
 

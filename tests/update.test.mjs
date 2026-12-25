@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -80,7 +80,7 @@ function fixture(t, { oldUpdater = true, oldMissing = [], realTools = false } = 
 
 function distributionState(f) {
   return [f.head(), f.branch(), git(f.repo, 'for-each-ref', 'refs/heads/main', 'refs/remotes/origin', refs),
-    git(f.repo, 'status', '--porcelain=v1', '--untracked-files=all', '--ignored')];
+    git(f.repo, '--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all', '--ignored')];
 }
 
 function rejectsCandidate(f, reason) {
@@ -338,6 +338,145 @@ test('管理 ref の書き込み直前まで別プロセスの初期化と更新
   assert.match(readFileSync(join(f.project, 'REPOSITORIES.md'), 'utf8'), /新版の目印/);
   assert.ok(!existsSync(f.lock));
 });
+
+async function interruptBeforeManagedRefs(t, f, operation, args) {
+  const preload = join(f.root, 'interrupt-update.cjs');
+  const marker = 'fixture: Git の移動は成功、管理 ref は未確定';
+  writeFileSync(preload, `
+    const cp = require('node:child_process');
+    const { readSync, writeSync } = require('node:fs');
+    const realSpawn = cp.spawnSync;
+    let moved = false;
+    cp.spawnSync = (file, args, options) => {
+      if (moved) {
+        writeSync(1, ${JSON.stringify(`${marker}\n`)});
+        readSync(0, Buffer.alloc(1));
+      }
+      const result = realSpawn(file, args, options);
+      if (args.includes(${JSON.stringify(operation)}) && result.status === 0) moved = true;
+      return result;
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+  const first = startNode(t, f, ['--require', preload, ...f.updater(args)], marker);
+  await first.ready;
+  assert.ok(first.child.kill('SIGKILL'));
+  await first.closed;
+  assert.ok(existsSync(f.lock));
+}
+
+function assertReadOnlyDiagnosis(f, check) {
+  const gitDir = join(f.repo, '.git');
+  // HEAD、index、オブジェクト、取得情報、記録、残存ロックまで丸ごと照合する。
+  const snapshot = () => ['', ...readdirSync(gitDir, { recursive: true }).sort()].map((path) => {
+    const file = join(gitDir, path);
+    const stat = statSync(file);
+    return [path, stat.mtimeMs, stat.isFile() ? readFileSync(file) : null];
+  });
+  const worktree = distributionState(f);
+  const before = snapshot();
+  for (const args of [[], ['--check'], ['--rollback']]) {
+    const result = f.runNode(f.updater(args));
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout);
+    check(`${result.stdout}\n${result.stderr}`);
+    const after = snapshot();
+    assert.deepEqual(after.map(([path]) => path), before.map(([path]) => path));
+    for (let i = 0; i < before.length; i++) assert.deepEqual(after[i], before[i], `Git 管理領域が変化: ${before[i][0]}`);
+    assert.deepEqual(distributionState(f), worktree);
+  }
+}
+
+function assertNoRecoveryGuess(f) {
+  assertReadOnlyDiagnosis(f, (message) => {
+    assert.match(message, /中断状態を特定できません/);
+    assert.match(message, /docs\/update\.md/);
+    assert.doesNotMatch(message, /[0-9a-f]{40,64}/);
+  });
+}
+
+test('初回 merge 成功直後の強制終了は残存ロックを保持し、確認できた二つの SHA を表示する', { timeout: 15000 }, async (t) => {
+  const f = overlapFixture(t);
+  put(f.source, 'README.md', '二版\n');
+  const latest = f.publish();
+  await interruptBeforeManagedRefs(t, f, 'merge', []);
+  assert.equal(f.head(), latest);
+  assert.equal(f.branch(), 'main');
+  assert.equal(git(f.repo, 'for-each-ref', refs), '');
+  renameSync(f.origin, `${f.origin}.offline`);
+  assertReadOnlyDiagnosis(f, (message) => {
+    assert.match(message, new RegExp(`現行版: ${latest}`));
+    assert.match(message, new RegExp(`直前の復旧先: ${f.old}`));
+    assert.match(message, /docs\/update\.md/);
+  });
+  put(f.repo, `.git/${refs}/updated`, '壊れた ref\n');
+  assertNoRecoveryGuess(f);
+});
+
+test('初回更新で別の祖先を示す中断記録は Git の移動元と照合し、復旧先にしない', { timeout: 15000 }, async (t) => {
+  const f = overlapFixture(t);
+  put(f.source, 'README.md', '二版\n');
+  const second = f.publish();
+  git(f.repo, 'fetch', 'origin');
+  git(f.repo, 'merge', '--ff-only', second);
+  put(f.source, 'README.md', '三版\n');
+  const third = f.publish();
+  await interruptBeforeManagedRefs(t, f, 'merge', []);
+  assert.equal(f.head(), third);
+  assert.equal(git(f.repo, 'rev-parse', 'ORIG_HEAD'), second);
+  const path = join(f.repo, '.git', 'owc-update.json');
+  const record = JSON.parse(readFileSync(path, 'utf8'));
+  writeFileSync(path, JSON.stringify({ ...record, from: f.old }));
+  assertNoRecoveryGuess(f);
+});
+
+test('以降の merge は既存の previous でなく今回の移動元を表示し、記録と ref が食い違えば表示しない', { timeout: 15000 }, async (t) => {
+  const f = overlapFixture(t);
+  put(f.source, 'README.md', '二版\n');
+  const second = f.publish();
+  f.run();
+  put(f.source, 'README.md', '三版\n');
+  const third = f.publish();
+  await interruptBeforeManagedRefs(t, f, 'merge', []);
+  renameSync(f.lock, join(f.root, 'held-lock'));
+  assertReadOnlyDiagnosis(f, (message) => {
+    assert.match(message, new RegExp(`現行版: ${third}`));
+    assert.match(message, new RegExp(`直前の復旧先: ${second}`));
+    assert.doesNotMatch(message, new RegExp(f.old));
+  });
+  git(f.repo, 'update-ref', `${refs}/updated`, third);
+  assertNoRecoveryGuess(f);
+});
+
+for (const [name, setupArgs, interruptedArgs] of [
+  ['切り戻し', [], ['--rollback']],
+  ['main への復帰', ['--rollback'], []],
+]) {
+  test(`${name}の switch 成功直後の強制終了を読み取りのみで診断する`, { timeout: 15000 }, async (t) => {
+    const f = overlapFixture(t);
+    put(f.source, 'README.md', '二版\n');
+    const latest = f.publish();
+    f.run();
+    if (setupArgs.length) {
+      f.run(...setupArgs);
+      put(f.source, 'README.md', '三版\n');
+      f.publish(); // 復帰の移動先は fetch 済みの新版ではなく、まだ merge していない main。
+    }
+    const from = f.head();
+    const to = from === latest ? f.old : latest;
+    const managed = git(f.repo, 'for-each-ref', refs);
+    await interruptBeforeManagedRefs(t, f, 'switch', interruptedArgs);
+    assert.equal(f.head(), to);
+    assert.equal(f.branch(), to === latest ? 'main' : '');
+    assert.equal(git(f.repo, 'for-each-ref', refs), managed);
+    renameSync(f.origin, `${f.origin}.offline`);
+    assertReadOnlyDiagnosis(f, (message) => {
+      assert.match(message, new RegExp(`現行版: ${to}`));
+      assert.match(message, new RegExp(`直前の復旧先: ${from}`));
+      assert.match(message, /docs\/update\.md/);
+    });
+  });
+}
 
 test('初期化が強制終了して残したロックは次回の更新・初期化でも削除しない', { timeout: 15000 }, async (t) => {
   const f = overlapFixture(t);
