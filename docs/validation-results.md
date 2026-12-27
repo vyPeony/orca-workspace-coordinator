@@ -207,3 +207,14 @@ Linux server 1.4.321 の再起動後、架空の Atlas に完了済みと未完�
 ## Ubuntu での閲覧画面の自動更新（2026-12-28）
 
 一時領域の Chromium 158 で架空 DB の詳細を展開してから、要求・起動記録を low、実行時の記録を high とした試験データを追加した。展開状態を維持したまま両方の値と差異の警告が表示され、受入後に報告と完了表示へ更新された。実際のモデル代替の観測ではない。
+
+## Linux での Task Folder 候補照会（2026-12-28）
+
+[Orca 1.4.322](https://github.com/stablyai/orca/releases/tag/v1.4.322) の Linux x64 Desktop と server を隔離して検証した。配布物は公式リリースの SHA-256 と照合済み。架空の非 Git 親 Atlas にそれぞれ異なるベースブランチを持つ Client、Server、Common を置いた。
+
+1. CLI の親の folder 登録だけでは `--member` は invalid_argument。各 Git を個別登録しても同じ。Desktop の Atlas → Project Settings → Repositories & folders → Add → Scan folder for repositories で 3 件を追加すると同じ指定で成功した。
+2. X は Client と Server、Y は Client のみ。共通ルートと Client のブランチは別々で、各子の開始 SHA とブランチは期待どおり。Common の作業場所は元の 1 件のまま。名前の照会は両方とも selector_ambiguous、返却 ID と絶対パスの照会は成功した。
+3. 認証なしの Desktop で Codex の候補を照会すると、共通ルートは ID・パスともに resource_server_mismatch、子 3 か所は model_catalog_unavailable。認証済み試験用ホームの server では、共通ルートは同じ失敗、子は全件 gpt-6-luna と low を確認できた。
+4. プロファイルの控えを [1.4.324](https://github.com/stablyai/orca/releases/tag/v1.4.324) Linux server で開き、同じ X と Y に [probe](model-check.md) を実行。共通ルートはいずれも resource_server_mismatch、各子は LISTED、全体は終了 1。X に Client だけを指定した場合は構成不一致で中止した。
+
+Worker 起動は行っていない。選んだ Git が 1 件でも Task Folder では再現する。通常の Git 作業場所や通常フォルダとは区別する。1.4.324 の Windows での挙動は未確認。

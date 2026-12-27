@@ -1,4 +1,5 @@
 import { acquireDistributionLock } from './distribution-lock.mjs';
+import { evaluateCatalog } from '../dist/catalog.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, lstatSync, mkdirSync, realpathSync, linkSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -76,7 +77,7 @@ async function retry(fn) {
     }
   }
 }
-function query(executable,args) {
+function invoke(executable,args) {
   requireInput(isAbsolute(executable) && realpathSync.native(executable)===executable &&
     (process.platform==='win32'?/^orca\.exe$/i:/^orca(-ide)?$/).test(basename(executable)));
   const env={...process.env};
@@ -85,30 +86,84 @@ function query(executable,args) {
   const r=spawnSync(executable,[...args,'--environment','local','--json'],
     {timeout:10000,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe'],
       env});
-  requireInput(!r.error && r.status===0);
-  const reply=record(JSON.parse(r.stdout.replace(/^\uFEFF/,'')));
-  requireInput(reply.ok===true);
+  requireInput(!r.error && Number.isInteger(r.status));
+  return {exit:r.status,reply:JSON.parse(r.stdout.replace(/^\uFEFF/,''))};
+}
+function query(executable,args) {
+  const {exit,reply}=invoke(executable,args);
+  requireInput(exit===0);
+  requireInput(record(reply).ok===true);
   return record(reply.result);
 }
-function identify(executable,repo) {
+function identify(executable,repo,folder=false) {
   function lookup(selector) {
     const wt=record(query(executable,['worktree','show','--worktree',selector]).worktree);
     const address=record(wt.address);
     requireInput(wt.isBare===false && wt.isArchived===false && address.environment==='local' &&
       (wt.hostId==null || wt.hostId==='local') && isAbsolute(wt.path) && resolve(wt.path)===repo &&
       typeof wt.repoId==='string' && /^[a-z0-9][a-z0-9._:@+-]{0,255}$/i.test(wt.repoId) &&
-      typeof address.worktree==='string' && /^identity:wt2:local:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*$/.test(address.worktree));
+      typeof address.worktree==='string' && (folder
+        ? typeof wt.id==='string' && wt.id.length && address.worktree==='id:'+wt.id &&
+          wt.hostId==='local' && isAbsolute(wt.taskFolderRoot) && resolve(wt.taskFolderRoot)===repo && Array.isArray(wt.taskFolderMembers)
+        : /^identity:wt2:local:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*$/.test(address.worktree)));
     return wt;
   }
   const wt=lookup('path:'+repo), again=lookup(wt.address.worktree);
   requireInput(wt.id===again.id && wt.repoId===again.repoId && wt.workspaceId===again.workspaceId &&
-    wt.address.worktree===again.address.worktree);
+    wt.address.worktree===again.address.worktree && (!folder ||
+      JSON.stringify(wt.taskFolderMembers)===JSON.stringify(again.taskFolderMembers)));
   return wt;
+}
+async function probe(path,product,[exe,agent,effort,root,...sources]) {
+  requireInput(['codex','copilot'].includes(agent) && /^[a-z0-9_-]+$/i.test(effort) &&
+    sources.length && new Set(sources).size===sources.length);
+  for (const dir of [root,...sources]) requireInput(isAbsolute(dir) && realpathSync.native(dir)===dir);
+  const {model,repos}=await retry(()=>{
+    const db=open(path,true);
+    try {
+      db.exec('BEGIN');
+      const config=db.prepare('SELECT model FROM products WHERE product=?').get(product);
+      requireInput(config);
+      const repos=sources.map(source=>{
+        const rows=db.prepare('SELECT repo FROM repos WHERE product=? AND path=?').all(product,source);
+        requireInput(rows.length===1);
+        return rows[0].repo;
+      });
+      return {...config,repos};
+    } finally {db.close();}
+  });
+  // メンバーの過不足やすり替わりは、モデル照会より前に検出する。
+  requireInput(new Set(repos).size===sources.length);
+  const folder=identify(exe,root,true);
+  const members=folder.taskFolderMembers;
+  requireInput(members.length===sources.length);
+  const children=sources.map((source,index)=>{
+    const matches=members.filter(m=>m.kind==='git' && isAbsolute(m.sourcePath) && resolve(m.sourcePath)===source);
+    requireInput(matches.length===1 && matches[0].repoId===repos[index]);
+    const checkout=matches[0].checkoutPath;
+    requireInput(isAbsolute(checkout) && realpathSync.native(checkout)===resolve(checkout) &&
+      !outside(root,checkout) && resolve(checkout)!==root);
+    const wt=identify(exe,resolve(checkout));
+    requireInput(wt.hostId==='local' && wt.repoId===repos[index]);
+    return wt;
+  });
+  requireInput(new Set(children.map(w=>w.address.worktree)).size===children.length);
+  function check(wt) {
+    const {exit,reply}=invoke(exe,['agent','models','--agent',agent,'--worktree',wt.address.worktree]);
+    const code=reply?.error?.code;
+    if (reply?.ok===false && ['resource_server_mismatch','model_catalog_unavailable','selector_ambiguous',
+      'selector_not_found','agent_unconfigured'].includes(code)) return code;
+    return evaluateCatalog(exit,agent,model,reply,effort);
+  }
+  const common=check(folder), results=children.map(check);
+  if (common!=='LISTED' || results.some(value=>value!=='LISTED')) process.exitCode=1;
+  return {common, members:results};
 }
 async function main([op,product,...args]) {
   requireInput(Number(process.versions.node.split('.')[0])>=26);
   checkRoot(home);
   const path=join(home,file);
+  if (op==='probe') return probe(path,product,args);
   if (op==='setup') {
     requireInput(product===undefined);
     const {createInterface}=await import('node:readline');
@@ -244,6 +299,7 @@ try {
 } catch(error) {
   console.error(error.message.startsWith('別の更新または初期化') ? error.message :
     (error.errcode & 255)===5 ? 'DB が使用中です。状態を再確認してください。' :
+    process.argv[2]==='probe' ? '診断を中止しました。製品登録、作業場所、対象メンバー、Orca の応答を確認してください。' :
     '処理を中止しました。Node.js 26 以上、保存先、入力、重複、更新版を確認してください。');
   process.exitCode=1;
 }

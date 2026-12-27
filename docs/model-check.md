@@ -83,3 +83,16 @@ if ($LASTEXITCODE -ne 0) { throw 'モデルまたは推論強度を確認でき�
 ```
 
 `EFFORT_NOT_LISTED` は指定モデルの efforts に指定値がない状態。別の候補の強度を流用しない。`LISTED` は固定保証ではない。試験で指定後に別モデルや強度が観測された場合は実測を記録し、一致扱いや自動再試行をしない。通常運用の固定要件は変更しない。
+
+## Task Folder の共通ルートと各 Git をまとめて診断する
+
+既存のローカル Task Folder が対象。担当製品の [SQLite 登録](workspace.md) に元の各 Git があり、候補照会の通信が許可されている場合に限る。Bot や Worker の起動、Workspace の作成、DB への書き込みは行わない。
+
+```powershell
+node .\tools\workspace.mjs probe Atlas $orcaExe codex low $taskFolder $client $server
+if ($LASTEXITCODE -ne 0) { throw '全対象のモデルと推論強度を確認できません' }
+```
+
+- 引数は製品名、確認済み Orca 実行ファイルの絶対パス、Agent、推論強度、作成応答で確認した共通ルート、選択した元の Git ルート全件の順。パスは絶対パスで指定する。要求モデルは製品設定から読む。例は X 用。Client のみの Y では最後の Server を渡さない。
+- パスと返却されたセレクターで共通ルートと子を照合する。登録先とメンバーの数・元のパス・リポジトリ ID が一致しない場合はモデル照会前に止める。名前検索、全件一覧、対象省略は使わない。
+- 出力の `common` は共通ルート、`members` は指定順の子の判定。どれか一つでも `LISTED` 以外なら終了コード 1。照合不能や応答不備でも中止する。子の成功を共通ルートの許可に使わない。成功しても固定や実行時の代替防止を保証しない。

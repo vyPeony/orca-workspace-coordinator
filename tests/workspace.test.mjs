@@ -234,3 +234,54 @@ test('画面を開いたまま初回取り込み後の強度と差異を取得�
     assert.ok(!JSON.stringify(after.tasks).includes('非対象の履歴'));
   } finally {viewer.kill(); await once(viewer,'exit');}
 });
+
+test('共通ルートの照会失敗を子の候補で補わず、未登録・対象外メンバーでは通信しない',
+  {skip:process.platform==='win32'},async t=>{
+  const {root,ok,exec,reject,env}=fixture(t);
+  const {mkdirSync,writeFileSync,existsSync,readFileSync}=await import('node:fs');
+  const exe=join(root,'orca'), calls=join(root,'catalog-calls'), folder=join(root,'Work');
+  const sources=['Client','Server'].map(name=>join(root,name));
+  const children=['Client','Server'].map(name=>join(folder,name));
+  for(const repo of sources) mkdirSync(join(repo,'.git'),{recursive:true});
+  for(const child of children) mkdirSync(child,{recursive:true});
+  writeFileSync(exe,`#!/usr/bin/env node
+const [group,cmd,flag,selector,...rest]=process.argv.slice(2);
+const sources=${JSON.stringify(sources)}, children=${JSON.stringify(children)}, folder=${JSON.stringify(folder)};
+const addresses=['identity:wt2:local:a','identity:wt2:local:b','identity:wt2:local:c','identity:wt2:local:d','id:folder'];
+const paths=[...sources,...children,folder];
+const i=selector.startsWith('path:')?paths.indexOf(selector.slice(5)):addresses.indexOf(selector);
+function out(value){console.log(JSON.stringify(value))}
+if(group==='worktree' && cmd==='show' && flag==='--worktree' && i>=0){
+  const wt={id:i===4?'folder':'w'+i,repoId:'repo'+i%2,path:paths[i],hostId:'local',isBare:false,isArchived:false,
+    address:{environment:'local',worktree:addresses[i]}};
+  if(i===4){
+    wt.taskFolderRoot=folder;
+    wt.taskFolderMembers=sources.map((sourcePath,j)=>({kind:'git',repoId:'repo'+j,sourcePath,checkoutPath:children[j]}));
+    if(process.env.WRONG_MEMBER)wt.taskFolderMembers[1].repoId='other';
+  }
+  out({ok:true,result:{worktree:wt}});
+}else if(group==='agent' && cmd==='models' && flag==='--agent' && selector==='codex' &&
+    rest[0]==='--worktree' && rest.slice(2).join(' ')==='--environment local --json'){
+  require('node:fs').appendFileSync(${JSON.stringify(calls)},rest[1]+'\\n');
+  if(rest[1]==='id:folder' && !process.env.ROOT_OK){
+    out({ok:false,error:{code:'resource_server_mismatch',message:'private'}});process.exitCode=1;
+  }else out({ok:true,result:{origin:'probe',agent:'codex',models:[{id:'vendor/model',efforts:[{value:'low'}]}]}});
+}else process.exit(1);`,{mode:0o700});
+  const args=['probe','Atlas',exe,'codex','low',folder];
+  reject(...args,...sources);
+  ok('register','Atlas',exe,...sources);
+  reject(...args,sources[0]);
+  reject(...args,sources[0],sources[0]);
+  env.WRONG_MEMBER='1';
+  reject(...args,...sources);
+  delete env.WRONG_MEMBER;
+  assert.ok(!existsSync(calls));
+  const result=exec(...args,...sources);
+  assert.equal(result.status,1);
+  assert.deepEqual(JSON.parse(result.stdout),{common:'resource_server_mismatch',members:['LISTED','LISTED']});
+  assert.equal(result.stderr,'');
+  assert.equal(readFileSync(calls,'utf8'),'id:folder\nidentity:wt2:local:c\nidentity:wt2:local:d\n');
+  env.ROOT_OK='1';
+  assert.deepEqual(ok(...args,...sources),{common:'LISTED',members:['LISTED','LISTED']});
+  assert.equal(ok('show','Atlas','1').revision,1);
+});
