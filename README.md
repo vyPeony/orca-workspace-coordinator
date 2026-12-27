@@ -1,6 +1,6 @@
 # Orca Workspace Coordinator
 
-Windows 11 で、複数製品の開発状況をローカルの SQLite に記録し、ブラウザで確認するためのツールです。製品 Bot は CLI を通じて担当製品のタスクを管理します。Windows と実際の Orca での確認は未実施です。
+Windows 11 で、複数製品の開発状況をローカルの SQLite に記録し、ブラウザで確認するためのツールです。製品 Bot は CLI を通じて担当製品のタスクを管理します。Windows 11 では SQLite、閲覧画面、Orca の親フォルダ登録まで確認済みです。Worker 起動は未実施です。
 
 個人利用向けの公開資料です。外部の Issue・Pull Request は受け付けていません。ライセンスは設定していません。
 
@@ -58,6 +58,6 @@ ZIP を展開しただけなら、個人データが入っていないことを�
 
 - [日常運用と会話消失時の復旧](docs/operations.md) · [権限とデータの扱い](docs/security.md)
 - [設計](docs/architecture.md) · [Orca の版による違い](docs/research.md) · [モデル制御の判断](docs/decisions/001-policy-enforcement.md)
-- [Ubuntu での検証結果](docs/validation-results.md) · [Windows 実機での確認手順](docs/validation.md) · [次の検証項目](docs/next.md)
+- [Ubuntu・Windows での検証結果](docs/validation-results.md) · [Windows 実機での確認手順](docs/validation.md) · [次の検証項目](docs/next.md)
 
 Windows 11 と認証済み Copilot を組み合わせた実機検証は未完了です。Ubuntu の隔離環境で確認した範囲とは分けて記録しています。
