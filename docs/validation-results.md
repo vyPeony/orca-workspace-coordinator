@@ -218,3 +218,11 @@ Linux server 1.4.321 の再起動後、架空の Atlas に完了済みと未完�
 4. プロファイルの控えを [1.4.324](https://github.com/stablyai/orca/releases/tag/v1.4.324) Linux server で開き、同じ X と Y に [probe](model-check.md) を実行。共通ルートはいずれも resource_server_mismatch、各子は LISTED、全体は終了 1。X に Client だけを指定した場合は構成不一致で中止した。
 
 Worker 起動は行っていない。選んだ Git が 1 件でも Task Folder では再現する。通常の Git 作業場所や通常フォルダとは区別する。1.4.324 の Windows での挙動は未確認。
+
+## Linux Desktop の専用 Bot と SQLite（2026-12-28）
+
+Orca 1.4.322 の隔離した Desktop で New bot から架空の Client に専用 Bot を作成した。CLI の提案カードを使わず、GUI で直接作成した。Codex の候補照会に成功し、作成時と Home Chat の画面で GPT-6 Luna / Low を確認。権限は Ask for approval。プロバイダー内部のモデルは未確認。
+
+- 初回は操作名の前に説明文が入り、終了 1。コマンドを個別に明示すると、担当製品の未完了一覧と対象タスクから保存済みの次手を取得できた。
+- 外部の試験 DB への通常の更新は終了 1。状態と版が不変であることを確認し、同じタスクと版を指定した 1 回の更新だけを承認した。Bot と外側の CLI ともに進行中の版 1 から確認待ちの版 2 への変更を確認。別製品の版と状態は不変、元の Git 3 件に差分なし。
+- 試験後に Bot を一時停止し Desktop を終了。Worker の追加起動、常設の権限変更は行っていない。この試験では Bot の直接更新までを確認した。Bot 自身による Worker 起動から受入までの一連の操作、他製品の参照有無、Windows の権限動作は別の判定とする。

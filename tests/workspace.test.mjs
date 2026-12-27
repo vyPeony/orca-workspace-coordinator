@@ -285,3 +285,27 @@ if(group==='worktree' && cmd==='show' && flag==='--worktree' && i>=0){
   assert.deepEqual(ok(...args,...sources),{common:'LISTED',members:['LISTED','LISTED']});
   assert.equal(ok('show','Atlas','1').revision,1);
 });
+
+test('説明文が操作名に混ざっても引数を表示せず操作の誤りを知らせる',t=>{
+  const {exec,ok}=fixture(t);
+  const r=exec('first','run','pending','Atlas');
+  assert.equal(r.status,1);
+  assert.match(r.stderr,/操作名.*pending/);
+  assert.doesNotMatch(r.stderr,/first|Atlas|Node.js/);
+  assert.equal(ok('show','Atlas','1').revision,1);
+});
+
+test('読み取り専用の DB は更新せず権限の確認を案内する',
+  {skip:process.platform==='win32'||process.getuid?.()===0},async t=>{
+  const {exec,ok,home}=fixture(t);
+  const {chmodSync}=await import('node:fs');
+  const file=join(home,'workspace.db');
+  chmodSync(file,0o400);
+  try {
+    const r=exec('progress','Atlas','1','1','waiting','照合');
+    assert.equal(r.status,1);
+    assert.match(r.stderr,/読み取り専用/);
+    assert.ok(!r.stderr.includes(home));
+    assert.equal(ok('show','Atlas','1').revision,1);
+  } finally {chmodSync(file,0o600);}
+});

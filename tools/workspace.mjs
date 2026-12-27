@@ -159,6 +159,8 @@ async function probe(path,product,[exe,agent,effort,root,...sources]) {
   if (common!=='LISTED' || results.some(value=>value!=='LISTED')) process.exitCode=1;
   return {common, members:results};
 }
+const operations=['setup','init','restore','dashboard','probe','list','pending','show','backup',
+  'product','register','repo','task','progress','complete','dispatch','capture','receipt'];
 async function main([op,product,...args]) {
   requireInput(Number(process.versions.node.split('.')[0])>=26);
   checkRoot(home);
@@ -243,7 +245,7 @@ async function main([op,product,...args]) {
     capture={data,target,worktree:wt.id};
   }
   const reading=op==='list' || op==='show' || op==='pending';
-  requireInput(reading || capture || ['backup','product','register','repo','task','progress','complete','dispatch','receipt'].includes(op));
+  requireInput(operations.includes(op));
   return retry(()=>{
     const db=open(path,reading);
     try {
@@ -288,6 +290,16 @@ async function main([op,product,...args]) {
     } finally { db.close(); }
   });
 }
+function failure(error,op) {
+  if (error.message.startsWith('別の更新または初期化')) return error.message;
+  if (!operations.includes(op)) return '操作名を確認してください。使用可能な操作は '+operations.join(', ')+' です。';
+  if (Number(process.versions.node.split('.')[0])<26) return 'Node.js 26 以上が必要です。';
+  if (['EACCES','EPERM','EROFS','ERR_ACCESS_DENIED'].includes(error.code) || (error.errcode & 255)===8)
+    return 'アクセスが拒否されたか、読み取り専用です。保存先と操作権限を確認し、更新前に対象の状態を再照合してください。';
+  if ((error.errcode & 255)===5) return 'DB が使用中です。状態を再確認してください。';
+  if (op==='probe') return '診断を中止しました。製品登録、作業場所、対象メンバー、Orca の応答を確認してください。';
+  return '処理を中止しました。保存先、入力、重複、更新版を確認してください。';
+}
 try {
   const dotGit=join(distribution,'.git');
   const release=process.argv[2]==='setup' && lstatSync(dotGit,{throwIfNoEntry:false})?.isDirectory()
@@ -297,9 +309,6 @@ try {
   finally { release?.(); }
   if (result) console.log(JSON.stringify(result));
 } catch(error) {
-  console.error(error.message.startsWith('別の更新または初期化') ? error.message :
-    (error.errcode & 255)===5 ? 'DB が使用中です。状態を再確認してください。' :
-    process.argv[2]==='probe' ? '診断を中止しました。製品登録、作業場所、対象メンバー、Orca の応答を確認してください。' :
-    '処理を中止しました。Node.js 26 以上、保存先、入力、重複、更新版を確認してください。');
+  console.error(failure(error,process.argv[2]));
   process.exitCode=1;
 }
