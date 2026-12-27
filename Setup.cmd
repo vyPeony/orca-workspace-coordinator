@@ -5,10 +5,10 @@
 @set "ORCA_NODE_EXE="
 @for %%N in (node.exe) do @for %%P in ("%%~$PATH:N") do @if not "%%~P"=="" if /i not "%%~fsP"=="%%~fsN" set "ORCA_NODE_EXE=%%~fP"
 @if not defined ORCA_NODE_EXE goto :node_unavailable
-@"%ORCA_NODE_EXE%" "%~dp0tools\runtime.cjs" >nul 2>&1 || goto :node_unavailable
+@"%ORCA_NODE_EXE%" "%~dp0tools\runtime.cjs" sqlite >nul 2>&1 || goto :node_unavailable
 
 @(
-  "%ORCA_NODE_EXE%" "%~dp0tools\init.mjs" --menu
+  "%ORCA_NODE_EXE%" "%~dp0tools\workspace.mjs" setup
   call set "ORCA_EXIT_CODE=%%errorlevel%%"
   setlocal EnableDelayedExpansion
   if not "!ORCA_EXIT_CODE!"=="0" >&2 echo Setup.cmd failed. Review the error above before retrying.
@@ -17,6 +17,6 @@
 )
 
 :node_unavailable
-@>&2 echo Node.js 22.0.0 or newer is required. Check node.exe on PATH and the distribution files.
+@>&2 echo Node.js 26.0.0 or newer is required. Check node.exe on PATH and the distribution files.
 @pause
 @exit /b 1

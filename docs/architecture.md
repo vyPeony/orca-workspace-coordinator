@@ -1,5 +1,7 @@
 # 設計と運用の境界
 
+> [SQLite 版の手順](workspace.md) を先に参照してください。以下の Markdown 台帳とタスク票は旧方式です。
+
 Windows 11 で製品ごとに一つの Bot と一つの個人領域を割り当てる。実利用に必要な AI 契約は GitHub Copilot のみ。Ubuntu＋Codex は任意の予備試験であり、Copilot 固有の合格判定に使わない。Orca の会話が全消失しても作業を再開できることを成功条件とする。
 
 ```text

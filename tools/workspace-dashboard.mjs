@@ -1,0 +1,63 @@
+import { createServer } from 'node:http';
+import { readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { join } from 'node:path';
+
+function snapshot(db,params) {
+  const product=params.get('product')||'', status=params.get('status')||'', search=params.get('q')||'';
+  const offset=Number(params.get('offset'));
+  if (!Number.isSafeInteger(offset)||offset<0) throw new Error();
+  const filter=" WHERE (?='' OR product=?) AND (?='' OR status=?) AND instr(lower(title||' '||scope||' '||result),lower(?))>0";
+  const args=[product,product,status,status,search];
+  db.exec('BEGIN');
+  try {
+    const products=db.prepare('SELECT product,model FROM products ORDER BY product').all();
+    const counts=db.prepare("SELECT status,count(*) AS n FROM tasks WHERE ?='' OR product=? GROUP BY status").all(product,product);
+    const total=db.prepare('SELECT count(*) AS n FROM tasks'+filter).get(...args).n;
+    const tasks=db.prepare('SELECT * FROM tasks'+filter+' ORDER BY updated DESC,id DESC LIMIT 30 OFFSET ?').all(...args,offset);
+    const history=db.prepare(`SELECT d.*,r.message,r.report,r.acceptance,r.evidence FROM dispatches d
+      LEFT JOIN receipts r USING(dispatch) WHERE task=? ORDER BY d.created DESC`);
+    for (const task of tasks) task.history=history.all(task.id);
+    const repos=db.prepare("SELECT * FROM repos WHERE ?='' OR product=? ORDER BY product,path").all(product,product);
+    return {products,counts,total,tasks,repos};
+  } finally { db.exec('ROLLBACK'); }
+}
+
+export function serve(db,launch) {
+  const secret=randomBytes(32).toString('hex');
+  const nonce=randomBytes(20).toString('hex');
+  const page=readFileSync(new URL('./dashboard.html',import.meta.url),'utf8').replaceAll('NONCE_VALUE',nonce);
+  let origin;
+  const server=createServer((req,res)=>{
+    const finish=(code,body='')=>{res.writeHead(code);res.end(body);};
+    res.setHeader('Cache-Control','no-store');
+    res.setHeader('Referrer-Policy','no-referrer');
+    res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('Content-Security-Policy',`default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`);
+    if (req.method!=='GET'||'http://'+req.headers.host!==origin ||
+        (req.headers.origin && req.headers.origin!==origin) ||
+        !['none','same-origin',undefined].includes(req.headers['sec-fetch-site'])) return finish(403);
+    if (req.url==='/') {
+      res.setHeader('Content-Type','text/html; charset=utf-8');
+      return finish(200,page);
+    }
+    if (!req.url.startsWith('/data?') || req.headers.authorization!=='Bearer '+secret) return finish(403);
+    try {
+      const version=db.prepare('PRAGMA data_version').get().data_version;
+      const params=new URL(req.url,origin).searchParams;
+      if (params.get('version')===String(version)) return finish(204);
+      res.setHeader('Content-Type','application/json');
+      return finish(200,JSON.stringify({version,...snapshot(db,params)}));
+    } catch { return finish(503); }
+  });
+  server.on('close',()=>db.close());
+  server.listen(0,'127.0.0.1',()=>{
+    origin='http://127.0.0.1:'+server.address().port;
+    const url=origin+'/#'+secret;
+    console.log(url);
+    if (launch && process.platform==='win32') {
+      spawn(join(process.env.SystemRoot,'explorer.exe'),[url],{stdio:'ignore'}).on('error',()=>console.error('表示した URL を開いてください。'));
+    }
+  });
+}

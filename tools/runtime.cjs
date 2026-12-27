@@ -1,7 +1,7 @@
 // CMD loads this before any ESM. Keep the entire file parseable as ES5.
 'use strict';
 
-var nodeMinimum = '22.0.0';
+var nodeMinimum = require.main === module && process.argv[2] === 'sqlite' ? '26.0.0' : '22.0.0';
 
 function isAtLeast(version, minimum) {
   var actual = version.split('.');

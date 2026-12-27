@@ -7,8 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
+const sqlite = file => ['Setup.cmd','Dashboard.cmd','Trial.cmd'].includes(file);
 const launchers = [
-  ['Setup.cmd', String.raw`"%ORCA_NODE_EXE%" "%~dp0tools\init.mjs" --menu`],
+  ['Setup.cmd', String.raw`"%ORCA_NODE_EXE%" "%~dp0tools\workspace.mjs" setup`],
+  ['Dashboard.cmd', String.raw`"%ORCA_NODE_EXE%" "%~dp0tools\workspace.mjs" dashboard --open`],
+  ['Trial.cmd', String.raw`"%ORCA_NODE_EXE%" "%~dp0tools\workspace-trial.mjs" --open`],
   ['Update.cmd', String.raw`"%ORCA_NODE_EXE%" "%~dp0tools\update.mjs"`],
   ['Rollback.cmd', String.raw`"%ORCA_NODE_EXE%" "%~dp0tools\update.mjs" --rollback`],
 ];
@@ -38,7 +41,7 @@ for (const [file, entry] of launchers) {
       '@set "ORCA_NODE_EXE="',
       '@for %%N in (node.exe) do @for %%P in ("%%~$PATH:N") do @if not "%%~P"=="" if /i not "%%~fsP"=="%%~fsN" set "ORCA_NODE_EXE=%%~fP"',
       '@if not defined ORCA_NODE_EXE goto :node_unavailable',
-      String.raw`@"%ORCA_NODE_EXE%" "%~dp0tools\runtime.cjs" >nul 2>&1 || goto :node_unavailable`,
+      String.raw`@"%ORCA_NODE_EXE%" "%~dp0tools\runtime.cjs"${sqlite(file) ? ' sqlite' : ''} >nul 2>&1 || goto :node_unavailable`,
     ]);
     const unavailable = lines.slice(-4);
     assert.equal(unavailable[0], ':node_unavailable');
@@ -77,7 +80,7 @@ for (const [file] of [...launchers, ['Doctor.cmd']]) {
     const entry = source.indexOf('.mjs"');
     assert.ok(probe !== -1 && probe < entry);
     assert.match(source, /runtime\.cjs" .*\|\| goto :node_unavailable/);
-    assert.match(source, /Node\.js 22\.0\.0/);
+    assert.match(source, sqlite(file) ? /Node\.js 26\.0\.0/ : /Node\.js 22\.0\.0/);
   });
 }
 

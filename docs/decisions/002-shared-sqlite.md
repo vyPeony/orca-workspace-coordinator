@@ -1,6 +1,6 @@
 # 002｜全製品の台帳とタスクを SQLite に集約する
 
-次期版の設計方針。現行版の [初期化](../initialize.md) と台帳は引き続き Markdown を使用する。
+[SQLite 版の操作手順](../workspace.md) と [Ubuntu の実測](../validation-results.md) を参照。以下は採用時の判断。
 
 ## 採用する方針
 

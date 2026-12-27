@@ -17,3 +17,5 @@ MEMORY.md
 /local/
 /private/
 /SOUL.md
+*.db
+*.db-*

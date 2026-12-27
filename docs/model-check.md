@@ -1,10 +1,12 @@
 # モデル一覧の読み取り専用チェック
 
+> 旧 Markdown 方式の資料です。[現行の SQLite 手順](workspace.md) とは連携しません。
+
 **判定するのは「渡した単一 Agent の照会結果に、その ID が載っているか」だけ。** `LISTED` は起動許可でも、使えるモデルの固定でもない。Worker、認証、設定を操作しない。手動確認だけならこの補助ツールは不要。
 
 ## 初期化時の番号選択
 
-初期化ツールを含む配布版では、`Setup.cmd` の `5` で対象 Agent（Copilot または Codex）を選び、入力した Git ルートのモデル一覧に共通する ID を番号で選べる。`4` はモデル ID を手入力し、モデル一覧を照会しない。保存なしで選択を試すには、Orca に登録済みのローカル Git ルートを使い、次のコマンドで対象 Agent に合わせて `copilot` または `codex` を指定する。
+初期化ツールを含む配布版では、`node ./tools/init.mjs --menu` の `5` で対象 Agent（Copilot または Codex）を選び、入力した Git ルートのモデル一覧に共通する ID を番号で選べる。`4` はモデル ID を手入力し、モデル一覧を照会しない。保存なしで選択を試すには、Orca に登録済みのローカル Git ルートを使い、次のコマンドで対象 Agent に合わせて `copilot` または `codex` を指定する。
 
 ```powershell
 node ./tools/init.mjs --orca --select-model copilot --dry-run

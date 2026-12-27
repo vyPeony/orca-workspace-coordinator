@@ -2,7 +2,8 @@
 
 | 操作 | Node.js | Git |
 | --- | --- | --- |
-| `Setup.cmd` / `node ./tools/init.mjs`（`--dry-run`・Orca 自動入力を含む） | 22.0.0 以上 | 2.50.0 以上 |
+| `Setup.cmd` / `Dashboard.cmd` / `Trial.cmd` | 26.0.0 以上 | 試験時は 2.50.0 以上 |
+| 旧方式 `node ./tools/init.mjs`（`--dry-run`・Orca 自動入力を含む） | 22.0.0 以上 | 2.50.0 以上 |
 | `Update.cmd` / `node ./tools/update.mjs`（`--check` を含む） | 22.0.0 以上 | 2.50.0 以上 |
 | `Rollback.cmd` / `node ./tools/update.mjs --rollback` | 22.0.0 以上 | 2.50.0 以上（通信なし） |
 | `Doctor.cmd` / `node ./tools/doctor.mjs` | 同じ条件で診断 | 同じ条件で診断 |

@@ -1,0 +1,112 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { spawnSync,spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync,rmSync,readdirSync,realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+
+function fixture(t) {
+  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'架空 DB-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const home=join(root,'Private');
+  const env={...process.env,OWC_HOME:home,TEMP:root,TMP:root,TMPDIR:root};
+  const tool=fileURLToPath(new URL('../tools/workspace.mjs',import.meta.url));
+  const exec=(...args)=>spawnSync(process.execPath,[tool,...args],{env,input:'Atlas\nvendor/model\nyes\n',encoding:'utf8',timeout:15000});
+  const ok=(...args)=>{
+    const result=exec(...args);
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const reject=(...args)=>assert.equal(exec(...args).status,1);
+  ok('init');
+  ok('product','Atlas','vendor/model');
+  ok('task','Atlas','<em>検索</em>','Client','動作確認','確認');
+  return {ok,reject,tool,env,home,root,exec};
+}
+
+test('初期化と製品境界、古い版、未報告の完了、二重報告を検査する',t=>{
+  const {ok,reject,home}=fixture(t);
+  reject('init');
+  ok('product','Beacon','vendor/model');
+  assert.deepEqual(ok('list','Beacon').tasks,[]);
+  reject('show','Beacon','1');
+  reject('complete','Beacon','1','1','済','確認');
+  ok('dispatch','Atlas','1','1','d','r','t','w','vendor/model');
+  reject('complete','Atlas','1','2','済','確認');
+  reject('progress','Atlas','1','1','waiting','手戻り');
+  ok('receipt','Atlas','1','2','d','m','成果','確認','根拠');
+  reject('receipt','Atlas','1','3','d','m','成果','確認','根拠');
+  ok('complete','Atlas','1','3','済','確認');
+  reject('progress','Atlas','1','4','active','再開');
+  assert.equal(ok('show','Atlas','1').dispatches.length,1);
+  assert.equal(readdirSync(join(home,'Backups')).length,1);
+});
+
+test('別プロセスのロック解放後に再試行して1件だけ保存する',async t=>{
+  const {home,tool,env,ok}=fixture(t);
+  const db=new DatabaseSync(join(home,'workspace.db'));
+  db.exec('BEGIN IMMEDIATE');
+  const child=spawn(process.execPath,[tool,'task','Atlas','追加','対象','条件','次'],{env,timeout:10000});
+  const exited=once(child,'exit');
+  try {
+    await delay(400);
+    assert.equal(child.exitCode,null);
+  } finally {db.close();}
+  assert.equal((await exited)[0],0);
+  assert.equal(ok('list','Atlas').tasks.length,2);
+});
+
+test('ブラウザ専用の読取 API は認証、更新検知、絞り込みを行う',async t=>{
+  const {tool,env,ok}=fixture(t);
+  const viewer=spawn(process.execPath,[tool,'dashboard'],{env,timeout:15000});
+  try {
+    const url=new URL((await once(viewer.stdout,'data'))[0].toString().trim());
+    assert.equal(url.hostname,'127.0.0.1');
+    const page=await (await fetch(url)).text();
+    assert.ok(!page.includes(url.hash.slice(1)));
+    const headers={Authorization:'Bearer '+url.hash.slice(1)};
+    const api=url.origin+'/data?';
+    assert.equal((await fetch(api)).status,403);
+    assert.equal((await fetch(api,{headers:{...headers,Origin:'https://example.invalid'}})).status,403);
+    assert.equal((await fetch(api,{headers,method:'POST'})).status,403);
+    const first=await (await fetch(api,{headers})).json();
+    assert.equal(first.total,1);
+    const version=api+'version='+first.version;
+    assert.equal((await fetch(version,{headers})).status,204);
+    ok('complete','Atlas','1','1','完了','確認');
+    assert.equal((await (await fetch(version,{headers})).json()).tasks[0].status,'completed');
+    assert.equal((await (await fetch(api+'status=active',{headers})).json()).total,0);
+  } finally { viewer.kill(); await once(viewer,'exit'); }
+});
+
+test('対話設定と一括試験は別の領域で動き、試験は復元まで確認する',t=>{
+  const {root,env,tool}=fixture(t);
+  const setup=spawnSync(process.execPath,[tool,'setup'],{env:{...env,OWC_HOME:join(root,'Other')},
+    input:'Atlas\nvendor/model\nyes\n',encoding:'utf8'});
+  assert.equal(setup.status,0);
+  assert.match(setup.stdout,/"product":"Atlas"/);
+  const trial=spawnSync(process.execPath,[join(tool,'..','workspace-trial.mjs')],{env,encoding:'utf8',timeout:30000});
+  assert.equal(trial.status,0,trial.stderr);
+  assert.match(trial.stdout,/復元に合格/);
+});
+
+test('Orca の限定照会で 2 件を一括登録し、重複時は先行した追加も戻す',{skip:process.platform==='win32'},async t=>{
+  const {root,ok,reject}=fixture(t);
+  const {mkdirSync,writeFileSync}=await import('node:fs');
+  const orca=join(root,'orca');
+  const paths=['Client','Server','Common'].map(name=>join(root,name));
+  for(const path of paths) mkdirSync(join(path,'.git'),{recursive:true});
+  writeFileSync(orca,`#!/usr/bin/env node
+const paths=${JSON.stringify(paths)};
+const sel=process.argv[5];
+const i=sel.startsWith('path:')?paths.indexOf(sel.slice(5)):Number(sel.split(':').at(-1));
+console.log(JSON.stringify({ok:true,result:{worktree:{repoId:'repo-'+i,path:paths[i],isArchived:false,isBare:false,
+  address:{environment:'local',worktree:'identity:wt2:local:'+i}}}}));`,{mode:0o700});
+  ok('register','Atlas',orca,...paths.slice(0,2));
+  reject('register','Atlas',orca,paths[2],paths[0]);
+  assert.equal(ok('list','Atlas').repos.length,2);
+});

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orca · 作業状況</title>
+<style nonce="NONCE_VALUE">
+*{box-sizing:border-box}body{margin:0;background:#f4f6f9;color:#192e44;font:15px/1.65 system-ui,sans-serif}
+main,header>div{max-width:1160px;margin:auto;padding:0 4%}header{background:#10283f;color:white}
+header>div,nav,.row,summary,footer{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header>div{min-height:68px;justify-content:space-between}header strong{font-size:21px;letter-spacing:1px}
+#live{color:#ffcf95;font-size:13px}#live.ok{color:#85ebc6}
+h1{font-size:26px;margin:30px 0 18px}h2{font-size:18px;margin-top:30px}
+nav button{flex:1;text-align:left;padding:14px 18px;border-top:3px solid #b5c4d4}
+nav button[aria-pressed=true]{border-color:#087869;color:#09675c;background:#edfcf7}
+b{display:block;font-size:27px}button,input,select,section{background:white;border:1px solid #d7dfe8;border-radius:9px;color:inherit;font:inherit}
+button,input,select{padding:8px 14px;cursor:pointer}button:hover{border-color:#148878}button:disabled{opacity:.45;cursor:default}
+input{flex:1;min-width:140px;cursor:text}.row{margin:22px 0 14px}
+section{overflow:hidden}details+details{border-top:1px solid #e3e8ef}summary{padding:16px;cursor:pointer}
+summary:hover{background:#f8fafc}summary strong{flex:1;min-width:120px;overflow-wrap:anywhere}
+small,time{color:#50677e}span{padding:3px 10px;background:#e6efff;border-radius:6px;font-size:13px}
+.waiting{background:#fff1ce;color:#804c00}.completed{background:#dcf6ed;color:#116653}
+article,p{padding:15px 20px;margin:0;white-space:pre-wrap;overflow-wrap:anywhere}article{background:#f6f9fc}
+footer{justify-content:flex-end;margin:14px 0 28px}main{padding-bottom:60px}
+</style>
+<header><div><strong>◒ Orca <small> / </small> Workspace</strong><div id="live" role="status">接続中</div></div></header>
+<main><h1>作業状況</h1><nav></nav>
+<div class="row"><select aria-label="製品"></select><input type="search" placeholder="タスク名・対象・結果を検索" aria-label="検索"></div>
+<section id="tasks"></section><footer><small id="count"></small><button id="prev">前へ</button><button id="next">次へ</button></footer>
+<h2>登録リポジトリ</h2><section id="repos"></section></main>
+<script nonce="NONCE_VALUE">
+const $=s=>document.querySelector(s), el=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;return n};
+const token=location.hash.slice(1), labels={'':'すべて',active:'進行中',waiting:'確認待ち',completed:'完了'};
+let status='',offset=0,version='',generation=0,timer,last='';
+function reset(){offset=0;refresh()}
+function refresh(){generation++;version='';clearTimeout(timer);timer=setTimeout(poll,120)}
+$('select').onchange=reset;$('input').oninput=reset;
+$('#prev').onclick=()=>{offset-=30;refresh()};$('#next').onclick=()=>{offset+=30;refresh()};
+function render(data){
+ const select=$('select'),product=select.value;
+ select.replaceChildren(new Option('全製品',''),...data.products.map(p=>new Option(p.product+' · '+p.model,p.product)));select.value=product;
+ $('nav').replaceChildren(...Object.entries(labels).map(([key,name])=>{
+   const button=el('button',name);button.append(el('b',data.counts.reduce((n,c)=>n+(!key||key===c.status?c.n:0),0)));
+   button.setAttribute('aria-pressed',String(status===key));button.onclick=()=>{status=key;reset()};return button;
+ }));
+ const open=new Set([...document.querySelectorAll('details[open]')].map(n=>n.id));
+ const tasks=$('#tasks');tasks.replaceChildren();
+ for(const t of data.tasks){
+   const item=el('details',''),head=el('summary',''),badge=el('span',labels[t.status]);badge.className=t.status;
+   item.id='task-'+t.id;item.open=open.has(item.id);
+   head.append(badge,el('small',t.product),el('strong',t.title),el('time',new Date(t.updated).toLocaleString('ja-JP')));
+   item.append(head,el('article',['対象・許可範囲　'+t.scope,'完了条件　'+t.criteria,t.next&&'次の作業　'+t.next,t.result&&'結果　'+t.result,t.evidence&&'根拠　'+t.evidence].filter(Boolean).join('\n')));
+   for(const d of t.history)item.append(el('article',['Worker　'+d.worker+'　割当　'+d.dispatch,'要求　'+d.requested+'　実効　'+d.effective,d.report||'報告待ち',d.acceptance,d.evidence].filter(Boolean).join('\n')));
+   tasks.append(item);
+ }
+ if(!data.tasks.length)tasks.append(el('p','該当するタスクはありません'));
+ $('#count').textContent=data.total+' 件中 '+(data.tasks.length?offset+1:0)+'–'+(offset+data.tasks.length)+' 件';
+ $('#prev').disabled=!offset;$('#next').disabled=offset+30>=data.total;
+ $('#repos').replaceChildren(...data.repos.map(r=>el('p',r.product+'　'+r.workspace+'　'+r.path)));
+ if(!data.repos.length)$('#repos').append(el('p','登録はありません'));
+}
+async function poll(){
+ const g=generation, live=$('#live');
+ try{
+   const query=new URLSearchParams({version,product:$('select').value,status,offset,q:$('input').value});
+   const response=await fetch('/data?'+query,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(4000)});
+   if(!response.ok)throw Error();
+   const data=response.status===204?null:await response.json();
+   if(g!==generation)return;
+   if(data){render(data);version=data.version}
+   last=new Date().toLocaleTimeString('ja-JP');live.textContent='● 接続中　'+last;live.className='ok';
+ }catch{if(g===generation){version='';live.className='';live.textContent='更新停止　最終確認 '+(last||'なし')}}
+ finally{if(g===generation)timer=setTimeout(poll,1000)}
+}
+poll();
+</script></html>

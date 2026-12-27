@@ -1,5 +1,7 @@
 # 個人運用ガイド
 
+> [SQLite 版の手順](workspace.md) を先に参照してください。以下の Markdown 台帳とタスク票は旧方式です。
+
 初めて使うときは [インストール](../README.md) → [全体構成](architecture.md) → [Atlas の案件をたどる](walkthrough.md) の順に読む。会話を失ったときは、再インストールや新しい Worker の起動より先に [復旧の判断表](recovery.md) を開く。
 
 ## 目的から探す
