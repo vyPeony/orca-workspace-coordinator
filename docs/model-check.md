@@ -69,3 +69,17 @@ Windows PowerShell の文字コードや標準エラーの混入で JSON が崩�
 [対象版の CLI 実装](https://github.com/stablyai/orca/blob/v1.4.321/src/cli/agents/agent-models.ts#L235-L295) では、一括結果の一部にエラーが入っても全体の呼び出しが成功し得る。単体照会の失敗でも `error.data.models` に ID が入る場合がある。文字列検索や終了コード単独では不十分。入力は `--agent` を指定した単体結果だけとし、元の終了コードを必ず保持する。
 
 [一覧の型](https://github.com/stablyai/orca/blob/v1.4.321/src/shared/agent-session/agent-session-model-catalog-wire.ts#L13-L45) では取得時刻 `fetchedAt` と作業場所による差異を区別する。**照会の成功は情報の新しさを保証しない。** 取得時刻、対象ホスト、作業場所、本人の契約・権限は別に確認する。ツールは入力元を証明できず、保存済み応答の再利用、改変や誤った終了コードの手入力も防げない。確かめられない場合は自律起動を許可しない。
+
+## SQLite 版の試験で推論強度も照合する
+
+試験用の Codex Bot と新規 Worker はともに `--agent codex --model gpt-6-luna --effort low` を明示する。配布版の help で各オプションを確認し、照合済みの実行先で得た単一 Agent の応答を次のように検査する。照会自体が通信する場合がある。実行先を省略して別ホストの候補で補わない。
+
+```powershell
+if ([string]::IsNullOrWhiteSpace($selector)) { throw '作業場所が未確認' }
+$reply = orca agent models --agent codex --worktree "$selector" --json
+$code = $LASTEXITCODE
+$reply | node ./tools/check-model.mjs codex gpt-6-luna "$code" --effort low
+if ($LASTEXITCODE -ne 0) { throw 'モデルまたは推論強度を確認できません' }
+```
+
+`EFFORT_NOT_LISTED` は指定モデルの efforts に指定値がない状態。別の候補の強度を流用しない。`LISTED` は固定保証ではない。試験で指定後に別モデルや強度が観測された場合は実測を記録し、一致扱いや自動再試行をしない。通常運用の固定要件は変更しない。

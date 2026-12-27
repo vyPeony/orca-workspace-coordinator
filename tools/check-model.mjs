@@ -4,8 +4,8 @@ import { TextDecoder } from 'node:util';
 import { evaluateCatalog } from '../dist/catalog.mjs';
 
 function check(args) {
-  const [agent, model, rawExit] = args;
-  if (args.length !== 3 || !/^(?:0|-?[1-9][0-9]*)$/.test(rawExit)) return 'INVALID_ARGS';
+  const [agent, model, rawExit, flag, effort] = args;
+  if ((args.length !== 3 && !(args.length === 5 && flag === '--effort' && effort)) || !/^(?:0|-?[1-9][0-9]*)$/.test(rawExit)) return 'INVALID_ARGS';
   const exit = Number(rawExit);
   const preflight = evaluateCatalog(exit, agent, model, undefined);
   if (preflight === 'INVALID_ARGS' || preflight === 'ORCA_EXIT_NONZERO') return preflight;
@@ -25,7 +25,7 @@ function check(args) {
   } catch {
     return 'INVALID_JSON';
   }
-  return evaluateCatalog(exit, agent, model, envelope);
+  return evaluateCatalog(exit, agent, model, envelope, effort);
 }
 
 const reason = check(process.argv.slice(2));

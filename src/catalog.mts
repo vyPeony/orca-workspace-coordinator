@@ -42,9 +42,16 @@ export function readCatalogIds(exitCode: number, agent: string, envelope: unknow
 }
 
 // A listing match is evidence of presence only, not launch authorization.
-export function evaluateCatalog(exitCode: number, agent: string, model: string, envelope: unknown) {
+export function evaluateCatalog(exitCode: number, agent: string, model: string, envelope: unknown, effort?: string) {
   if (!isTrimmedString(model) || placeholders.test(model)) return 'INVALID_ARGS';
   const ids = readCatalogIds(exitCode, agent, envelope);
   if (typeof ids === 'string') return ids;
-  return ids.has(model) ? 'LISTED' : 'NOT_LISTED';
+  if (!ids.has(model)) return 'NOT_LISTED';
+  if (effort !== undefined) {
+    if (!isTrimmedString(effort)) return 'INVALID_ARGS';
+    const {result} = envelope as {result:{models:{id:string; efforts:unknown[]}[]}};
+    const levels = result.models.find(row => row.id === model)!.efforts;
+    if (!levels.includes(effort)) return 'EFFORT_NOT_LISTED';
+  }
+  return 'LISTED';
 }
