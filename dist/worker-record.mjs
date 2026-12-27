@@ -66,3 +66,18 @@ export function selectionWarning(d) {
         return '起動情報に欠けている項目があります';
     return null;
 }
+// 受入判断は呼び出し側で済ませる。Orca の成功だけで案件を完了しない。
+export function verifyCompletion(reply, inbox, message) {
+    const result = record(reply), dispatch = record(result.dispatch), worker = record(result.worker);
+    requireInput(dispatch.status === 'completed' && dispatch.failureCount === 0 &&
+        worker.state === 'succeeded' && worker.stage === 'settled');
+    const rows = record(inbox).messages;
+    requireInput(Array.isArray(rows));
+    const matches = rows.filter(row => row?.id === message);
+    requireInput(matches.length === 1);
+    const row = record(matches[0]);
+    const payload = record(typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload);
+    requireInput(row.type === 'worker_done' && row.run_id === dispatch.runId &&
+        field(row.from_handle) === dispatch.assigneeHandle && row.from_handle === worker.agentTerminalHandle &&
+        payload.dispatchId === dispatch.id && payload.taskId === dispatch.taskId && payload.outcome === 'succeeded');
+}

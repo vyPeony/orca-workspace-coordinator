@@ -309,3 +309,51 @@ test('読み取り専用の DB は更新せず権限の確認を案内する',
     assert.equal(ok('show','Atlas','1').revision,1);
   } finally {chmodSync(file,0o600);}
 });
+
+test('一括受入は実行先・送信元・完了状態を照合し、最後の完了に失敗しても途中まで保存しない',
+  {skip:process.platform==='win32'},async t=>{
+  const {root,ok,reject,env}=fixture(t);
+  const {mkdirSync,writeFileSync}=await import('node:fs');
+  const exe=join(root,'orca'),repo=join(root,'Client');
+  mkdirSync(join(repo,'.git'),{recursive:true});
+  writeFileSync(exe,`#!/usr/bin/env node
+const args=process.argv.slice(2);
+const mode=process.env.TRIAL_FAILURE;
+const worktree={id:'wt',hostId:'local',repoId:'client',path:${JSON.stringify(repo)},isArchived:false,isBare:false,
+  address:{environment:'local',worktree:'identity:wt2:local:client'}};
+const requested={agent:'codex',model:'vendor/model',effort:'low'};
+const effective={...requested,effort:mode==='effort'?'high':'low'};
+const worker={dispatchId:'d',worktreeId:'wt',state:'succeeded',stage:'settled',agentTerminalHandle:'sender',
+  startOptions:{launch:{requested,effective}}};
+const dispatch={id:'d',runId:'run',taskId:'task',status:'completed',failureCount:mode==='failed'?1:0,assigneeHandle:'sender'};
+const payload={dispatchId:'d',taskId:mode==='task'?'other':'task',outcome:'succeeded'};
+const msg={id:'msg',type:'worker_done',run_id:'run',from_handle:mode==='sender'?'other':'sender',
+  payload:JSON.stringify(payload),body:'private'};
+let result;
+if(args[0]==='worktree')result={worktree};
+else if(args.join(' ')==='orchestration worker-show --dispatch d --full --environment local --json')result={worker,dispatch};
+else if(args.join(' ')==='orchestration inbox --run run --full --environment local --json')result={messages:[msg]};
+else process.exit(1);
+console.log(JSON.stringify({ok:true,result}));`,{mode:0o700});
+  ok('register','Atlas',exe,repo);
+  const args=(rev,msg='msg')=>['accept','Atlas','1',rev,exe,'d','run',repo,msg,'報告','受入済み','照合記録'];
+  for(const failure of ['effort','failed','task','sender']){
+    env.TRIAL_FAILURE=failure;
+    reject(...args('1'));
+  }
+  delete env.TRIAL_FAILURE;
+  reject(...args('1','unknown'));
+  assert.deepEqual(ok('show','Atlas','1').dispatches,[]);
+  ok('dispatch','Atlas','1','1','other','r','t','w','vendor/model');
+  reject(...args('2'));
+  const before=ok('show','Atlas','1');
+  assert.equal(before.revision,2);
+  assert.deepEqual(before.dispatches.map(d=>d.dispatch),['other']);
+  ok('receipt','Atlas','1','2','other','m','先行報告','確認','根拠');
+  assert.deepEqual(ok(...args('3')),{id:1,revision:6,status:'completed'});
+  reject(...args('3'));
+  const after=ok('show','Atlas','1');
+  assert.equal(after.dispatches.length,2);
+  assert.equal(after.dispatches.find(d=>d.dispatch==='d').message,'msg');
+  assert.doesNotMatch(JSON.stringify(after),/private|sender/);
+});

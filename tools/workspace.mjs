@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { change, number, requireInput, schema } from '../dist/workspace.mjs';
 
-import { contextTable, extractWorker, record, hasContext, historyQuery, selectionWarning } from '../dist/worker-record.mjs';
+import { contextTable, extractWorker, record, hasContext, historyQuery, selectionWarning, verifyCompletion } from '../dist/worker-record.mjs';
 
 process.umask(0o077);
 const home = process.env.OWC_HOME ?? join(homedir(), '.orca-coordinator');
@@ -160,7 +160,7 @@ async function probe(path,product,[exe,agent,effort,root,...sources]) {
   return {common, members:results};
 }
 const operations=['setup','init','restore','dashboard','probe','list','pending','show','backup',
-  'product','register','repo','task','progress','complete','dispatch','capture','receipt'];
+  'product','register','repo','task','progress','complete','dispatch','capture','receipt','accept'];
 async function main([op,product,...args]) {
   requireInput(Number(process.versions.node.split('.')[0])>=26);
   checkRoot(home);
@@ -223,9 +223,9 @@ async function main([op,product,...args]) {
     }
   }
   let capture;
-  if (op==='capture') {
-    const [key,version,exe,dispatch,run,repo]=args;
-    requireInput(args.length===6 && [dispatch,run].every(v=>/^[a-z0-9][a-z0-9._:@+-]{0,255}$/i.test(v)) &&
+  if (op==='capture' || op==='accept') {
+    const [key,version,exe,dispatch,run,repo,message]=args;
+    requireInput((op==='capture'?args.length===6:args.length===10) && [dispatch,run].every(v=>/^[a-z0-9][a-z0-9._:@+-]{0,255}$/i.test(v)) &&
       isAbsolute(repo) && realpathSync.native(repo)===repo);
     const target=await retry(()=>{
       const db=open(path,true);
@@ -240,8 +240,13 @@ async function main([op,product,...args]) {
     const wt=identify(exe,repo);
     requireInput(wt.hostId==='local' && wt.repoId===target.repo && wt.address.worktree===target.selector &&
       (wt.workspaceId??'未確認')===target.workspace);
-    const data=extractWorker(query(exe,['orchestration','worker-show','--dispatch',dispatch,'--full']),dispatch,run,wt.id);
+    const reply=query(exe,['orchestration','worker-show','--dispatch',dispatch,'--full']);
+    const data=extractWorker(reply,dispatch,run,wt.id);
     requireInput(data.requested===target.model);
+    if (op==='accept') {
+      requireInput(!selectionWarning(data) && message.trim());
+      verifyCompletion(reply,query(exe,['orchestration','inbox','--run',run,'--full']),message);
+    }
     capture={data,target,worktree:wt.id};
   }
   const reading=op==='list' || op==='show' || op==='pending';
@@ -280,7 +285,11 @@ async function main([op,product,...args]) {
         result=change(db,'dispatch',product,[args[0],args[1],d.dispatch,d.run,d.task,d.worker,d.effective]);
         db.prepare('INSERT INTO dispatch_context VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(d.dispatch,worktree,
           target.selector,target.path,d.agent,d.effectiveAgent,d.requestedEffort,d.effectiveEffort,d.runtimeModel,d.runtimeEffort,d.state);
-        if (selectionWarning(d)) {
+        if (op==='accept') {
+          const [message,report,conclusion,evidence]=args.slice(6);
+          result=change(db,'receipt',product,[args[0],String(result.revision),d.dispatch,message,report,conclusion,evidence]);
+          result=change(db,'complete',product,[args[0],String(result.revision),conclusion,evidence]);
+        } else if (selectionWarning(d)) {
           db.prepare("UPDATE tasks SET status='waiting' WHERE id=?").run(result.id);
           result.status='waiting';
         }
@@ -297,6 +306,7 @@ function failure(error,op) {
   if (['EACCES','EPERM','EROFS','ERR_ACCESS_DENIED'].includes(error.code) || (error.errcode & 255)===8)
     return 'アクセスが拒否されたか、読み取り専用です。保存先と操作権限を確認し、更新前に対象の状態を再照合してください。';
   if ((error.errcode & 255)===5) return 'DB が使用中です。状態を再確認してください。';
+  if (op==='accept') return '一括受入を中止しました。show で版と保存状態を確認し、対象・起動記録・完了通知・未報告の割当を照合してください。';
   if (op==='probe') return '診断を中止しました。製品登録、作業場所、対象メンバー、Orca の応答を確認してください。';
   return '処理を中止しました。保存先、入力、重複、更新版を確認してください。';
 }
