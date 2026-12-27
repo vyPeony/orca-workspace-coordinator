@@ -91,3 +91,10 @@ test('CLI does not accept an error response that includes the requested model', 
   check('AGGREGATE_RESULT', { ok: true, result: [result] });
   check('NOT_LISTED', envelope, ['copilot', model.toUpperCase(), '0']);
 });
+
+test('Codex の共通ルート照会にエラーがあれば候補を採用しない', () => {
+  const error = { code: 'resource_server_mismatch' };
+  const response = withResult({ agent: 'codex', error });
+  check('ORCA_ERROR', response, ['codex', model, '0']);
+  check('ORCA_EXIT_NONZERO', response, ['codex', model, '1']);
+});

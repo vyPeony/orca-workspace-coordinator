@@ -110,3 +110,21 @@ console.log(JSON.stringify({ok:true,result:{worktree:{repoId:'repo-'+i,path:path
   reject('register','Atlas',orca,paths[2],paths[0]);
   assert.equal(ok('list','Atlas').repos.length,2);
 });
+
+test('セレクター再照会が曖昧なら名前で再試行せず登録を中止する',{skip:process.platform==='win32'},async t=>{
+  const {root,ok,reject}=fixture(t);
+  const {mkdirSync,writeFileSync,readFileSync}=await import('node:fs');
+  const orca=join(root,'orca'), repo=join(root,'Client'), calls=join(root,'calls');
+  mkdirSync(join(repo,'.git'),{recursive:true});
+  const selector='identity:wt2:local:client';
+  writeFileSync(orca,`#!/usr/bin/env node
+const repo=${JSON.stringify(repo)}, selector=${JSON.stringify(selector)};
+require('node:fs').appendFileSync(${JSON.stringify(calls)},JSON.stringify(process.argv.slice(2))+'\\n');
+const worktree={repoId:'client',path:repo,isArchived:false,isBare:false,address:{environment:'local',worktree:selector}};
+console.log(JSON.stringify(process.argv[5]==='path:'+repo ? {ok:true,result:{worktree}} :
+  {ok:false,error:{code:'selector_ambiguous'}}));`,{mode:0o700});
+  reject('register','Atlas',orca,repo);
+  assert.deepEqual(ok('list','Atlas').repos,[]);
+  assert.deepEqual(readFileSync(calls,'utf8').trim().split('\n').map(line=>JSON.parse(line)),
+    ['path:'+repo,selector].map(value=>['worktree','show','--worktree',value,'--json']));
+});
