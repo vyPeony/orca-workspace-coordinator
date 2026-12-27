@@ -2,6 +2,8 @@
 
 Windows 11 で、複数製品の開発状況をローカルの SQLite に記録し、ブラウザで確認するためのツールです。製品 Bot は CLI を通じて担当製品のタスクを管理します。Windows 11 では SQLite、閲覧画面、Codex Worker の単体起動を確認しました。Orca 1.4.322 で複数リポジトリの並列配置とメモからの再開にも成功しました。[共通ルートのモデル候補照会は失敗](docs/validation-results.md)しています。
 
+Ubuntu の隔離環境では専用 Bot から Codex Worker を起動し、SQLite への記録と復元まで確認しました。[検証結果と必要だった承認](docs/validation-results.md)を参照してください。Linux 版 1.4.324 でも共通ルートの照会は失敗するため、[対象別の診断](docs/model-check.md)で各 Git の結果と区別します。
+
 個人利用向けの公開資料です。外部の Issue・Pull Request は受け付けていません。ライセンスは設定していません。
 
 ## まず架空データで試す
