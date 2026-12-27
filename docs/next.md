@@ -1,6 +1,6 @@
 # 次の検証と判断基準
 
-Windows 11 と Codex は [保持した Atlas から再開](windows-codex.md) する。単体は確認済み。次は Worker を起動せず、複数の Git メンバーと個別ベースを選択できる登録方法を確認する。以下の Copilot 向け検証とは別判定とする。
+Windows 11・Orca 1.4.322・Codex の並列配置と再開は確認済み。Worker 枠は全件使用した。必要時のみ [既存の作業場所での読み取り専用確認](windows-codex.md) を行う。以下の Copilot 向け検証とは別判定とする。
 [実証結果](validation-results.md) と [モデル制御の設計判断](decisions/001-policy-enforcement.md) を先に読む。作業単位ごとに変更と検査を分け、公開は別途承認を受ける。
 
 |順序|作業|合格条件・中止条件|
