@@ -1,6 +1,6 @@
 # Orca Workspace Coordinator
 
-Windows 11 で、複数製品の開発状況をローカルの SQLite に記録し、ブラウザで確認するためのツールです。製品 Bot は CLI を通じて担当製品のタスクを管理します。Windows 11 では SQLite、閲覧画面、Orca の親フォルダ登録まで確認済みです。Worker 起動は未実施です。
+Windows 11 で、複数製品の開発状況をローカルの SQLite に記録し、ブラウザで確認するためのツールです。製品 Bot は CLI を通じて担当製品のタスクを管理します。Windows 11 では SQLite、閲覧画面、Orca での Codex Worker の単体起動まで確認済みです。複数リポジトリの並列配置と再開は未実施です。
 
 個人利用向けの公開資料です。外部の Issue・Pull Request は受け付けていません。ライセンスは設定していません。
 
