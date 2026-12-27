@@ -10,6 +10,8 @@ const distribution = fileURLToPath(new URL('../', import.meta.url));
 const updater = new URL('./update.mjs', import.meta.url).href;
 const main = 'refs/heads/main';
 const files = [
+  'Trial.cmd', 'Dashboard.cmd', 'tools/workspace.mjs', 'dist/workspace.mjs', 'dist/worker-record.mjs',
+  'tools/workspace-trial.mjs', 'tools/workspace-dashboard.mjs', 'tools/dashboard.html',
   'README.md', 'docs/update.md', 'tools/update.mjs', 'tools/init.mjs', 'tools/distribution-lock.mjs', 'dist/init.mjs',
   'tools/doctor.mjs', 'dist/doctor.mjs', 'tools/check-model.mjs', 'dist/catalog.mjs',
   'tools/verify.mjs', 'tools/verify-update.mjs', 'tools/git-prerequisite.mjs', 'tools/runtime.cjs',

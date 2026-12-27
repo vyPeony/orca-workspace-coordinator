@@ -13,7 +13,10 @@ const launchers = ['Setup.cmd', 'Update.cmd', 'Rollback.cmd'];
 const doctor = ['Doctor.cmd', 'tools/doctor.mjs', 'dist/doctor.mjs'];
 const lockModule = 'tools/distribution-lock.mjs';
 const runtimeFiles = ['tools/runtime.cjs', 'tools/git-prerequisite.mjs'];
+const workspace = ['Trial.cmd', 'Dashboard.cmd', 'tools/workspace.mjs', 'dist/workspace.mjs',
+  'tools/workspace-trial.mjs', 'tools/workspace-dashboard.mjs', 'tools/dashboard.html'];
 const essentials = [
+  ...workspace, 'tools/verify.mjs', 'dist/worker-record.mjs',
   ...launchers, ...doctor, ...runtimeFiles,
   'README.md', 'docs/update.md', 'tools/update.mjs', lockModule, 'tools/init.mjs', 'dist/init.mjs',
   'tools/check-model.mjs', 'dist/catalog.mjs', 'templates/bot/SOUL.md',
@@ -61,7 +64,8 @@ function fixture(t, { oldUpdater = true, oldMissing = [], realTools = false } = 
     if ((file !== 'tools/update.mjs' || oldUpdater) && !oldMissing.includes(file)) put(source, file);
   }
   if (realTools) {
-    for (const file of ['tools/update.mjs', 'tools/init.mjs', lockModule, ...runtimeFiles, 'dist/init.mjs', 'dist/catalog.mjs',
+    for (const file of ['tools/workspace.mjs', 'dist/workspace.mjs', 'dist/worker-record.mjs',
+      'tools/update.mjs', 'tools/init.mjs', lockModule, ...runtimeFiles, 'dist/init.mjs', 'dist/catalog.mjs',
       'templates/workspace/PROJECT.md', 'templates/workspace/REPOSITORIES.md']) {
       copyFileSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), join(source, file));
     }
@@ -91,7 +95,7 @@ function rejectsCandidate(f, reason) {
   }
 }
 
-for (const missing of [...[...launchers, ...doctor, ...runtimeFiles].map((file) => [file]), launchers, doctor, runtimeFiles]) {
+for (const missing of [...[...launchers, ...doctor, ...runtimeFiles, ...workspace, 'tools/verify.mjs', 'dist/worker-record.mjs'].map((file) => [file]), launchers, doctor, runtimeFiles, workspace]) {
   test(`取得先の欠落を適用前に拒否する: ${missing.join(', ')}`, (t) => {
     const f = fixture(t);
     put(f.source, 'README.md', '二版\n');
@@ -104,7 +108,7 @@ for (const missing of [...[...launchers, ...doctor, ...runtimeFiles].map((file) 
   });
 }
 
-for (const missing of ['Update.cmd', ...doctor, ...runtimeFiles]) {
+for (const missing of ['Update.cmd', ...doctor, ...runtimeFiles, 'tools/workspace.mjs']) {
   test(`旧版の部分欠落を main・復旧先・detached HEAD で拒否する: ${missing}`, (t) => {
     const f = fixture(t, { oldMissing: [missing] });
     put(f.source, missing);
@@ -128,7 +132,7 @@ for (const missing of ['Update.cmd', ...doctor, ...runtimeFiles]) {
   });
 }
 
-for (const oldMissing of [doctor, [...launchers, ...doctor], runtimeFiles]) {
+for (const oldMissing of [doctor, [...launchers, ...doctor], runtimeFiles, [...workspace, 'dist/worker-record.mjs'], ['dist/worker-record.mjs']]) {
   test(`旧版の一式未導入は更新・巻き戻し・main 復帰が可能: ${oldMissing.join(', ')}`, (t) => {
     const f = fixture(t, { oldMissing });
     for (const file of oldMissing) put(f.source, file);
@@ -1051,4 +1055,30 @@ exit "$FAKE_EXIT"
   assert.equal(boundary.status, 0, boundary.stderr);
   assert.match(boundary.stdout, /README\.md/);
   assert.equal(f.head(), f.old);
+});
+
+test('SQLite の対話設定と配布更新は同時実行せず、中止後にロックを解放する', {timeout:15000}, async t=>{
+  const f=overlapFixture(t);
+  f.env.OWC_HOME=f.privateRoot;
+  const setup=[join(f.repo,'tools/workspace.mjs'),'setup'];
+  const first=startNode(t,f,setup,'製品名');
+  await first.ready;
+  try {
+    assert.ok(existsSync(f.lock));
+    for (const args of [[],['--check'],['--rollback']]) {
+      const attempt=f.runNode(f.updater(args));
+      assert.equal(attempt.status,1);
+      assert.match(attempt.stderr,busy);
+    }
+    const second=f.runNode(setup,'Atlas\nvendor/model\nyes\n');
+    assert.equal(second.status,1);
+    assert.match(second.stderr,busy);
+    assert.ok(!existsSync(f.privateRoot));
+  } finally { first.child.stdin.end('\n'); }
+  assert.equal((await first.closed).status,0);
+  assert.ok(!existsSync(f.lock));
+  assert.equal(f.runNode(setup,'Atlas\nvendor/model\nyes\n').status,0);
+  assert.ok(existsSync(join(f.privateRoot,'workspace.db')));
+  assert.ok(!existsSync(f.lock));
+  assert.equal(f.runNode(f.updater(['--check'])).status,0);
 });

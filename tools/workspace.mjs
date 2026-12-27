@@ -1,3 +1,4 @@
+import { acquireDistributionLock } from './distribution-lock.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, lstatSync, mkdirSync, realpathSync, linkSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -233,10 +234,16 @@ async function main([op,product,...args]) {
   });
 }
 try {
-  const result=await main(process.argv.slice(2));
+  const dotGit=join(distribution,'.git');
+  const release=process.argv[2]==='setup' && lstatSync(dotGit,{throwIfNoEntry:false})?.isDirectory()
+    ? acquireDistributionLock(dotGit) : undefined;
+  let result;
+  try { result=await main(process.argv.slice(2)); }
+  finally { release?.(); }
   if (result) console.log(JSON.stringify(result));
 } catch(error) {
-  console.error((error.errcode & 255)===5 ? 'DB が使用中です。状態を再確認してください。' :
+  console.error(error.message.startsWith('別の更新または初期化') ? error.message :
+    (error.errcode & 255)===5 ? 'DB が使用中です。状態を再確認してください。' :
     '処理を中止しました。Node.js 26 以上、保存先、入力、重複、更新版を確認してください。');
   process.exitCode=1;
 }

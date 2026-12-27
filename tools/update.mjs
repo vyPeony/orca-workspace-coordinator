@@ -21,6 +21,8 @@ const LAUNCHERS = ['Setup.cmd', 'Update.cmd', 'Rollback.cmd'];
 const DOCTOR = ['Doctor.cmd', 'tools/doctor.mjs', 'dist/doctor.mjs'];
 const RUNTIME_FILES = ['tools/runtime.cjs', 'tools/git-prerequisite.mjs'];
 const WINDOWS_DEVICE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]) *(?:\.|$)/i;
+const WORKSPACE = ['Trial.cmd', 'Dashboard.cmd', 'tools/workspace.mjs', 'dist/workspace.mjs',
+  'tools/workspace-trial.mjs', 'tools/workspace-dashboard.mjs', 'tools/dashboard.html'];
 const REQUIRED = [
   'README.md', 'docs/update.md', TOOL, 'tools/init.mjs', 'dist/init.mjs',
   'tools/check-model.mjs', 'dist/catalog.mjs', 'templates/bot/SOUL.md',
@@ -255,9 +257,11 @@ function runInClone(args, cwd, dotGit, repoUrl, output, { diagnosis, expected, f
       if (!directory) files.add(path);
     }
     const missing = REQUIRED.filter((file) => (needsUpdater || file !== TOOL) && !files.has(file));
-    if (candidate && !files.has(LOCK_MODULE)) missing.push(LOCK_MODULE);
+    if (candidate) {
+      missing.push(...[LOCK_MODULE, 'dist/worker-record.mjs', 'tools/verify.mjs'].filter(file => !files.has(file)));
+    }
     // 旧版に限り、各組が一式未導入なら許容する。
-    for (const group of [LAUNCHERS, DOCTOR, RUNTIME_FILES]) {
+    for (const group of [LAUNCHERS, DOCTOR, RUNTIME_FILES, WORKSPACE]) {
       if (candidate || group.some((file) => files.has(file))) {
         missing.push(...group.filter((file) => !files.has(file)));
       }
