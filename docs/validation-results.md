@@ -188,3 +188,11 @@ Windows 側の実機報告による。Orca 本体と CLI はともに 1.4.322。
 | 作成後の照会 | 名前指定は `selector_ambiguous`。作成応答の ID またはパスで対象を特定できた。 |
 
 単体を含めて Worker は通算 3 件、未完了 0 件。既存の検証用 Workspace は保持。追加起動は予定しない。
+
+## Ubuntu 隔離環境での SQLite 連携（2026-12-28）
+
+Orca Linux server 1.4.321。認証を認識しないホームでの候補照会は model_catalog_unavailable、通常シェルでの Run 作成は no_active_sender_terminal。認証済み試験用ホームと Orca 管理端末を使用した。
+
+- 架空の単体 Git の登録とセレクター再照会に成功。個別照会の候補 9 件から gpt-6-luna の low を確認。通常フォルダでも候補照会に成功した。Windows の複数 Git 共通ルートとは条件が異なる。
+- 新規 Codex Worker 1 件の要求と起動記録はともに gpt-6-luna、low。succeeded / settled。完了通知の Dispatch とブランチが一致し、Git の変更なし。SQLite に取り込み、報告、完了、控えから別領域への復元後にモデル、強度、受入結果が一致した。
+- 専用 Bot 経由の操作、実行時の admitted 値、プロバイダー内部の固定、内部 RPC、Windows での取り込みは未確認。Windows 試験の追加起動なし。

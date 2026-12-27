@@ -8,6 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { change, number, requireInput, schema } from '../dist/workspace.mjs';
 
+import { contextTable, extractWorker, record } from '../dist/worker-record.mjs';
+
 process.umask(0o077);
 const home = process.env.OWC_HOME ?? join(homedir(), '.orca-coordinator');
 const file = 'workspace.db';
@@ -73,6 +75,38 @@ async function retry(fn) {
     }
   }
 }
+function query(executable,args) {
+  requireInput(isAbsolute(executable) && realpathSync.native(executable)===executable &&
+    (process.platform==='win32'?/^orca\.exe$/i:/^orca(-ide)?$/).test(basename(executable)));
+  const env={...process.env};
+  delete env.ORCA_PAIRING_CODE;
+  delete env.ORCA_ENVIRONMENT;
+  const r=spawnSync(executable,[...args,'--environment','local','--json'],
+    {timeout:10000,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe'],
+      env});
+  requireInput(!r.error && r.status===0);
+  const reply=record(JSON.parse(r.stdout.replace(/^\uFEFF/,'')));
+  requireInput(reply.ok===true);
+  return record(reply.result);
+}
+function identify(executable,repo) {
+  function lookup(selector) {
+    const wt=record(query(executable,['worktree','show','--worktree',selector]).worktree);
+    const address=record(wt.address);
+    requireInput(wt.isBare===false && wt.isArchived===false && address.environment==='local' &&
+      (wt.hostId==null || wt.hostId==='local') && isAbsolute(wt.path) && resolve(wt.path)===repo &&
+      typeof wt.repoId==='string' && /^[a-z0-9][a-z0-9._:@+-]{0,255}$/i.test(wt.repoId) &&
+      typeof address.worktree==='string' && /^identity:wt2:local:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*$/.test(address.worktree));
+    return wt;
+  }
+  const wt=lookup('path:'+repo), again=lookup(wt.address.worktree);
+  requireInput(wt.id===again.id && wt.repoId===again.repoId && wt.workspaceId===again.workspaceId &&
+    wt.address.worktree===again.address.worktree);
+  return wt;
+}
+function hasContext(db) {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='dispatch_context'").get());
+}
 async function main([op,product,...args]) {
   requireInput(Number(process.versions.node.split('.')[0])>=26);
   checkRoot(home);
@@ -129,30 +163,34 @@ async function main([op,product,...args]) {
       requireInput(isAbsolute(repo) && realpathSync.native(repo)===repo && outside(home,repo) && outside(repo,home) &&
         outside(distribution,repo) && outside(repo,distribution) && lstatSync(join(repo,'.git')).isDirectory());
       if (op==='repo') continue;
-      const executable=args[0];
-      requireInput(isAbsolute(executable) && realpathSync.native(executable)===executable &&
-        (process.platform==='win32'?/^orca\.exe$/i:/^orca(-ide)?$/).test(basename(executable)));
-      function lookup(selector) {
-        const r=spawnSync(executable,['worktree','show','--worktree',selector,'--json'],
-          {timeout:10000,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']});
-        requireInput(!r.error && r.status===0);
-        const reply=JSON.parse(r.stdout.replace(/^\uFEFF/,''));
-        const wt=reply.result?.worktree;
-        requireInput(reply.ok===true && [reply,reply.result,wt,wt?.address].every(x=>x && x.error==null &&
-          (x.errors==null || (Array.isArray(x.errors) && !x.errors.length))) &&
-          wt.isBare===false && wt.isArchived===false && wt.address.environment==='local' &&
-          isAbsolute(wt.path) && resolve(wt.path)===repo && typeof wt.repoId==='string' &&
-          /^[a-z0-9][a-z0-9._:@+-]{0,255}$/i.test(wt.repoId) &&
-          /^identity:wt2:local:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*$/.test(wt.address.worktree));
-        return [repo,wt.repoId,wt.workspaceId??'未確認',wt.address.worktree];
-      }
-      const row=lookup('path:'+repo);
-      requireInput(JSON.stringify(row)===JSON.stringify(lookup(row[3])));
-      imports.push(row);
+      const wt=identify(args[0],repo);
+      imports.push([repo,wt.repoId,wt.workspaceId??'未確認',wt.address.worktree]);
     }
   }
+  let capture;
+  if (op==='capture') {
+    const [key,version,exe,dispatch,run,repo]=args;
+    requireInput(args.length===6 && [dispatch,run].every(v=>/^[a-z0-9][a-z0-9._:@+-]{0,255}$/i.test(v)) &&
+      isAbsolute(repo) && realpathSync.native(repo)===repo);
+    const target=await retry(()=>{
+      const db=open(path,true);
+      try {
+        const rows=db.prepare(`SELECT r.*,p.model FROM tasks t JOIN products p USING(product) JOIN repos r USING(product)
+          WHERE t.product=? AND t.id=? AND t.revision=? AND t.status!='completed' AND r.path=?`)
+          .all(product,number(key),number(version),repo);
+        requireInput(rows.length===1);
+        return rows[0];
+      } finally { db.close(); }
+    });
+    const wt=identify(exe,repo);
+    requireInput(wt.hostId==='local' && wt.repoId===target.repo && wt.address.worktree===target.selector &&
+      (wt.workspaceId??'未確認')===target.workspace);
+    const data=extractWorker(query(exe,['orchestration','worker-show','--dispatch',dispatch,'--full']),dispatch,run,wt.id);
+    requireInput(data.model===target.model);
+    capture={data,target,worktree:wt.id};
+  }
   const reading=op==='list' || op==='show';
-  requireInput(reading || ['backup','product','register','repo','task','progress','complete','dispatch','receipt'].includes(op));
+  requireInput(reading || capture || ['backup','product','register','repo','task','progress','complete','dispatch','receipt'].includes(op));
   return retry(()=>{
     const db=open(path,reading);
     try {
@@ -165,14 +203,33 @@ async function main([op,product,...args]) {
           tasks:db.prepare('SELECT * FROM tasks WHERE product=? ORDER BY updated DESC').all(product) };
         const task=db.prepare('SELECT * FROM tasks WHERE product=? AND id=?').get(product,number(args[0]));
         requireInput(task);
-        return {...task,dispatches:db.prepare('SELECT d.*,r.message,r.report,r.acceptance,r.evidence,r.created AS received FROM dispatches d LEFT JOIN receipts r USING(dispatch) WHERE task=? ORDER BY d.created').all(task.id)};
+        const context=hasContext(db);
+        const dispatches=db.prepare(`SELECT d.*,r.message,r.report,r.acceptance,r.evidence,r.created AS received
+          ${context?',c.worktree,c.selector,c.path,c.agent,c.effectiveAgent,c.requestedEffort,c.effectiveEffort,c.runtimeModel,c.runtimeEffort,c.observedState':''}
+          FROM dispatches d LEFT JOIN receipts r USING(dispatch)
+          ${context?'LEFT JOIN dispatch_context c USING(dispatch)':''} WHERE task=? ORDER BY d.created`).all(task.id);
+        return {...task,model:config.model,dispatches};
       }
       if (op==='backup') { requireInput(!product); return {backup:backup(db,true)}; }
       requireInput(product);
       backup(db,false);
-      if (imports.length>1) backup(db,true);
+      if (imports.length>1 || (capture && !hasContext(db))) backup(db,true);
       db.exec('BEGIN IMMEDIATE');
-      const result=imports.length ? imports.map(row=>change(db,'repo',product,row)) : change(db,op,product,args);
+      let result;
+      if (capture) {
+        const {data:d,target,worktree}=capture;
+        requireInput(db.prepare('SELECT 1 FROM repos JOIN products USING(product) WHERE product=? AND path=? AND selector=? AND repo=? AND workspace=? AND model=?')
+          .get(product,target.path,target.selector,target.repo,target.workspace,d.model));
+        db.exec(contextTable);
+        result=change(db,'dispatch',product,[args[0],args[1],d.dispatch,d.run,d.task,d.worker,d.effective]);
+        db.prepare('INSERT INTO dispatch_context VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(d.dispatch,worktree,
+          target.selector,target.path,d.agent,d.effectiveAgent,d.requestedEffort,d.effectiveEffort,d.runtimeModel,d.runtimeEffort,d.state);
+        if (d.effectiveAgent!==d.agent || !d.requestedEffort || d.requestedEffort!==d.effectiveEffort ||
+            (d.runtimeModel && d.runtimeModel!==d.model) || (d.runtimeEffort && d.runtimeEffort!==d.requestedEffort)) {
+          db.prepare("UPDATE tasks SET status='waiting' WHERE id=?").run(result.id);
+          result.status='waiting';
+        }
+      } else result=imports.length ? imports.map(row=>change(db,'repo',product,row)) : change(db,op,product,args);
       db.exec('COMMIT');
       return result;
     } finally { db.close(); }

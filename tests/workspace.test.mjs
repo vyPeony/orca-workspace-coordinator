@@ -126,5 +126,48 @@ console.log(JSON.stringify(process.argv[5]==='path:'+repo ? {ok:true,result:{wor
   reject('register','Atlas',orca,repo);
   assert.deepEqual(ok('list','Atlas').repos,[]);
   assert.deepEqual(readFileSync(calls,'utf8').trim().split('\n').map(line=>JSON.parse(line)),
-    ['path:'+repo,selector].map(value=>['worktree','show','--worktree',value,'--json']));
+    ['path:'+repo,selector].map(value=>['worktree','show','--worktree',value,'--environment','local','--json']));
+});
+
+test('登録先と Run を照合し、起動記録から必要な項目だけを保存・復元する',{skip:process.platform==='win32'},async t=>{
+  const {root,ok,reject,env}=fixture(t);
+  const {mkdirSync,writeFileSync,existsSync}=await import('node:fs');
+  const orca=join(root,'orca'), repo=join(root,'Client'), marker=join(root,'called');
+  mkdirSync(join(repo,'.git'),{recursive:true});
+  writeFileSync(orca,`#!/usr/bin/env node
+const args=process.argv.slice(2);
+require('node:fs').writeFileSync(${JSON.stringify(marker)},'');
+const [group,cmd,flag,key,...rest]=args;
+const worktree={id:'wt',hostId:'local',repoId:'client',path:${JSON.stringify(repo)},isArchived:false,isBare:false,
+  address:{environment:'local',worktree:'identity:wt2:local:client'}};
+const requested={agent:'codex',model:'vendor/model',effort:'low'};
+const effective={...requested,effort:'high'};
+const worker={dispatchId:key,worktreeId:key==='foreign'?'other':'wt',state:'succeeded',agentTerminalHandle:'private',
+  lastReport:'sensitive',startOptions:{launch:{requested,effective},runtime:{source:'admitted',model:'other',effort:'high'}}};
+const dispatch={id:key,runId:'run',taskId:'task'};
+if(group==='orchestration' && (cmd!=='worker-show'||flag!=='--dispatch'||rest.join(' ')!=='--full --environment local --json')) process.exit(1);
+console.log(JSON.stringify({ok:true,result:group==='worktree'?{worktree}:{dispatch,worker}}));`,{mode:0o700});
+  const capture=(id='d',run='run',rev='1')=>['capture','Atlas','1',rev,orca,id,run,repo];
+  reject(...capture());
+  assert.equal(existsSync(marker),false);
+  ok('register','Atlas',orca,repo);
+  reject(...capture('foreign'));
+  reject(...capture('d','wrong'));
+  reject(...capture('d','run','2'));
+  assert.deepEqual(ok('show','Atlas','1').dispatches,[]);
+  assert.deepEqual(ok(...capture()),{id:1,revision:2,status:'waiting'});
+  reject(...capture('d','run','2'));
+  reject('complete','Atlas','1','2','済','根拠');
+  const task=ok('show','Atlas','1');
+  assert.equal(task.revision,2);
+  assert.equal(task.dispatches.length,1);
+  assert.doesNotMatch(JSON.stringify(task),/sensitive|private/);
+  const [d]=task.dispatches;
+  assert.deepEqual([d.requestedEffort,d.effectiveEffort,d.runtimeModel,d.worktree,d.observedState],['low','high','other','wt','succeeded']);
+  ok('receipt','Atlas','1','2','d','m','試験結果','差異を確認','記録');
+  ok('complete','Atlas','1','3','済','根拠');
+  const restored=join(root,'Restored');
+  ok('restore',ok('backup').backup,restored);
+  env.OWC_HOME=restored;
+  assert.deepEqual(ok('show','Atlas','1').dispatches[0].runtimeModel,'other');
 });

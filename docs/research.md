@@ -78,3 +78,9 @@ Copilot の利用可否は契約・組織ポリシーも確認する。[8]
 [31] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/cli/projects/repo.ts
 [32] https://github.com/stablyai/orca/blob/61f93128e4b23fe8e9a1917c471de907563ab893/src/cli/specs/agent-launch.ts
 [33] https://orca.dev/docs/cli/skills
+
+## 共通ルートの候補照会と取得範囲（1.4.322）
+
+固定ソースの [CLI](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/cli/agents/agent-models.ts#L56-L103) は対象を解決し、作業場所 ID とホストを照会に使う。[実行先の検査](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/rpc/methods/preflight/workspace-agent-models.ts#L27-L35) では ID からパスを再解決できない場合と、パスが期待値に厳密一致しない場合に同じエラーを返す。Windows でどちらが発生したかは未確定。対象省略や子の候補による代用を避ける。
+
+[起動記録の型](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/workers/launch/worker-launch-observation.ts#L8-L21) は要求値と実効値が個別に欠け得る。限定照会でも CLI の完全応答には端末などの情報を含み得る。配布ツールは本文を保存しない。Orca 内部の他製品へのアクセス有無やモデルの固定はこの実装から保証できない。

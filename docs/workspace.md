@@ -39,3 +39,21 @@ UTC 日付ごとの初回更新前と複数 repo の一括登録前に控えを�
 1. 書き込みを止める。控えのファイル名を選び、`node $tool restore $backupName $newRoot` で別の新規領域へ復元する。元 DB が破損していても控えを読み取れる。既存先は拒否する。
 2. 別端末のセッションで `$env:OWC_HOME = $newRoot` として `node $tool list Atlas` と `node $tool dashboard --open` で確認する。問題があれば元の保存先を維持する。
 3. 切替時は全 CLI、Bot と閲覧画面の参照先をそろえる。Git、Orca、成果物は復元されないため再照合する。配布版を戻しても DB は戻らない。
+
+## 登録済み Git での Worker 記録
+
+製品 Bot は次の順で操作する。単体のローカル Git を対象とし、共通ルート、未登録の作業場所、端末再利用、リモートは自動取り込みの対象外。Orca の一覧探索や別製品への照会を行わない。
+
+1. `show` で担当製品のタスク、版、許可範囲と既存の割当を照合する。新規割当の前に `node $tool progress Atlas 1 1 waiting '起動照合中'` で次の作業を残す。競合、既存の照合待ち、結果不明の場合は再起動せず元の Run を照合する。この手順は二重起動を機械的に禁止するものではない。
+2. [モデルと推論強度](model-check.md)を照合する。試験専用 Bot と新規 Worker はどちらも `--agent codex --model gpt-6-luna --effort low`。許可済みの起動応答から Dispatch と Run を得る。作業場所は事前に確認した登録パスを使い、名前から推測しない。
+3. 対象の結果を確認後、次を実行する。各行の終了コードが非ゼロなら停止する。番号と版は例。
+
+```powershell
+node $tool capture Atlas 1 2 $orcaExe $dispatch $run $client
+if ($LASTEXITCODE -ne 0) { throw '割当を再照合してください' }
+node $tool show Atlas 1
+```
+
+`capture` はパスとセレクターで二度確認し、`orchestration worker-show --dispatch <ID> --full --environment local --json` の必要項目だけを保存する。最初の拡張前には追加の控えを作る。要求モデルと製品設定の不一致、対象不明、重複は保存しない。起動記録のモデル・Agent・強度の不一致や欠落は確認待ち。実行時の値は Orca が admitted とした場合だけ別に残す。端末ハンドルを Worker ID として使わない。記録は取得時点のもので自動更新しない。
+
+4. 同じ Run の完了通知について Dispatch、Task、送信元、成果、Git の状態を確認し、上記の `receipt` と `complete` を使う。試験での代替は差異を明記し、通常運用の固定要件を満たした扱いにしない。中断後は `show` で保存済みの割当・報告と版を確認し、未保存の処理だけを行う。
