@@ -189,7 +189,7 @@ async function main([op,product,...args]) {
     requireInput(data.model===target.model);
     capture={data,target,worktree:wt.id};
   }
-  const reading=op==='list' || op==='show';
+  const reading=op==='list' || op==='show' || op==='pending';
   requireInput(reading || capture || ['backup','product','register','repo','task','progress','complete','dispatch','receipt'].includes(op));
   return retry(()=>{
     const db=open(path,reading);
@@ -199,6 +199,11 @@ async function main([op,product,...args]) {
         db.exec('BEGIN');
         const config=db.prepare('SELECT * FROM products WHERE product=?').get(product);
         requireInput(config);
+        if (op==='pending') {
+          const tasks=db.prepare(`SELECT id,title,status,revision,updated FROM tasks
+            WHERE product=? AND status IN ('active','waiting') ORDER BY updated DESC,id DESC`).all(product);
+          return {product,tasks};
+        }
         if (op==='list') return { ...config,repos:db.prepare('SELECT * FROM repos WHERE product=?').all(product),
           tasks:db.prepare('SELECT * FROM tasks WHERE product=? ORDER BY updated DESC').all(product) };
         const task=db.prepare('SELECT * FROM tasks WHERE product=? AND id=?').get(product,number(args[0]));

@@ -171,3 +171,23 @@ console.log(JSON.stringify({ok:true,result:group==='worktree'?{worktree}:{dispat
   env.OWC_HOME=restored;
   assert.deepEqual(ok('show','Atlas','1').dispatches[0].runtimeModel,'other');
 });
+
+test('再開候補は担当製品の未完了の要約だけを返し、本文は show に限定する',t=>{
+  const {ok,reject}=fixture(t);
+  ok('product','Beacon','vendor/model');
+  ok('task','Beacon','非対象','非対象','非対象','非対象');
+  ok('task','Atlas','終了','対象','条件','次');
+  ok('complete','Atlas','3','1','完了','確認済み');
+  ok('task','Atlas','確認案件','対象','条件','次');
+  ok('progress','Atlas','4','1','waiting','復元後に再照合');
+  reject('pending');
+  reject('pending','Unknown');
+  reject('pending','Atlas','Beacon');
+  const pending=ok('pending','Atlas');
+  assert.equal(pending.product,'Atlas');
+  assert.deepEqual(pending.tasks.map(({id,status,revision})=>[id,status,revision]),[[4,'waiting',2],[1,'active',1]]);
+  for (const row of pending.tasks) assert.deepEqual(Object.keys(row).sort(),['id','revision','status','title','updated']);
+  assert.equal(ok('show','Atlas','4').next,'復元後に再照合');
+  assert.equal(ok('show','Atlas','3').result,'完了');
+  reject('show','Atlas','2');
+});
