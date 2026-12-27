@@ -1,5 +1,6 @@
 # Verify：1回の起動で架空データを検証
 
+Codex 用の架空プロジェクトを作る場合は [Windows 11 と Codex の先行検証](windows-codex.md) を参照してください。
 信頼できる配布コピーの `Verify.cmd` を Windows で開くか、配布フォルダで `node ./tools/verify.mjs` を実行します。引数は不要です。Node.js 22.0.0、Git 2.50.0 以上の正式版が必要です（Git for Windows の `.windows.N` は正式版として扱います）。Ubuntu での台帳作成には `/usr/bin/python3` と `renameat2(RENAME_NOREPLACE)` に対応した環境も必要です。既存の実行環境を使い、インストールはしません。
 
 **先に本人が一時領域を確認してください。** OS の一時ディレクトリは、配布物や Git 管理領域の外にある、ローカルで本人だけが使い、共有・同期・転送されない場所を選びます。同期先やドライブの実体が不明なら実行しません。コマンドで直接起動する場合は、Node.js を起動時に拡張・記録する環境変数（`NODE_OPTIONS`、`NODE_V8_COVERAGE` など）のない端末を使用してください。

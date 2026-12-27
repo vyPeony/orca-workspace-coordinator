@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -55,7 +55,7 @@ function entry(path) {
   catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
-function fixture(withPrerequisites) {
+function temporaryBase() {
   const temporary = tmpdir();
   demand(local(temporary));
   const base = realpathSync.native(temporary);
@@ -66,7 +66,40 @@ function fixture(withPrerequisites) {
       (entry(join(dir, 'objects')) || entry(join(dir, 'commondir')))));
     if (dir === dirname(dir)) break;
   }
-  const root = mkdtempSync(join(base, 'owc-verify-'));
+  return base;
+}
+
+function prepareCodex() {
+  const root = mkdtempSync(join(temporaryBase(), 'owc-codex-'));
+  const atlas = join(root, 'Atlas');
+  mkdirSync(atlas);
+  const expected = [];
+  for (const name of ['Client', 'Server', 'Common']) {
+    const repo = join(atlas, name);
+    mkdirSync(repo);
+    const checked = (...args) => {
+      const result = git(args, repo);
+      demand(!result.error && result.status === 0);
+      return result.stdout.trim();
+    };
+    const branch = 'base-' + name.toLowerCase();
+    checked('init', '--quiet', '--template=', '-b', branch);
+    writeFileSync(join(repo, 'README.md'), '# Atlas ' + name + '\n', { flag: 'wx' });
+    checked('add', '--', 'README.md');
+    checked('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+      'commit', '--quiet', '-m', 'Initialize ' + name);
+    const sha = checked('rev-parse', 'HEAD');
+    demand(/^[a-f0-9]{40}$/.test(sha) && checked('branch', '--show-current') === branch &&
+      !checked('status', '--porcelain') && !checked('remote'));
+    expected.push({ name, branch, sha });
+  }
+  writeFileSync(join(root, 'expected.json'), JSON.stringify(expected, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+  console.log('準備完了（Orca・Codex 未実施）。登録する非 Git 親フォルダ：');
+  console.log(atlas);
+}
+
+function fixture(withPrerequisites) {
+  const root = mkdtempSync(join(temporaryBase(), 'owc-verify-'));
   const copy = join(root, 'distribution');
   const original = realpathSync.native(distribution);
   const files = withPrerequisites ? [...assets, 'tools/git-prerequisite.mjs', 'tools/runtime.cjs'] : assets;
@@ -464,7 +497,8 @@ function verifyInput() {
 }
 
 async function main() {
-  demand(process.argv.length === 2);
+  const prepare = process.argv.length === 3 && process.argv[2] === '--prepare-codex';
+  demand(prepare || process.argv.length === 2);
   const { readVersion } = await import('../dist/doctor.mjs');
   const prerequisites = entry(fileURLToPath(gitPrerequisite)) ? await import(gitPrerequisite) : undefined;
   const states = labels.map(() => skipped);
@@ -505,6 +539,10 @@ async function main() {
 
   attempt(0);
   attempt(1);
+  if (prepare) {
+    demand(!states.includes(failed));
+    return prepareCodex();
+  }
   progress();
   const lines = verifyInput();
   let optionalFailure;

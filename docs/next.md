@@ -1,5 +1,6 @@
 # 次の検証と判断基準
 
+[Windows 11 と Codex の先行検証](windows-codex.md) は別に記録する。
 [実証結果](validation-results.md) と [モデル制御の設計判断](decisions/001-policy-enforcement.md) を先に読む。作業単位ごとに変更と検査を分け、公開は別途承認を受ける。
 
 |順序|作業|合格条件・中止条件|

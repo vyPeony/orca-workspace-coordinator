@@ -231,3 +231,27 @@ test('Git は正式な三要素の最低版を要求し、先行版や偽の版�
     assert.ok(!result.stdout.includes(version));
   }
 });
+
+test('Codex 準備は毎回別の親に初期コミット済みの3件と照合用データだけを作る', () => {
+  const { temp, env } = sandbox();
+  const paths = new Set();
+  for (let i = 0; i < 2; i++) {
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('tools/verify.mjs', source)), '--prepare-codex'],
+      { env: { ...env, GIT_DIR: join(temp, 'unused') }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stdout);
+    const atlas = result.stdout.trim().split(/\r?\n/).at(-1);
+    paths.add(atlas);
+    assert.deepEqual(readdirSync(atlas).sort(), ['Client', 'Common', 'Server']);
+    const expected = JSON.parse(readFileSync(join(atlas, '..', 'expected.json'), 'utf8'));
+    assert.deepEqual(expected.map(item => item.name), ['Client', 'Server', 'Common']);
+    for (const { name, branch, sha } of expected) {
+      const cwd = join(atlas, name);
+      assert.equal(branch, 'base-' + name.toLowerCase());
+      assert.equal(readFileSync(join(cwd, '.git', 'HEAD'), 'utf8').trim(), 'ref: refs/heads/' + branch);
+      assert.equal(readFileSync(join(cwd, '.git', 'refs', 'heads', branch), 'utf8').trim(), sha);
+      assert.equal(readFileSync(join(cwd, 'README.md'), 'utf8'), '# Atlas ' + name + '\n');
+    }
+  }
+  assert.equal(paths.size, 2);
+  assert.equal(readdirSync(temp).length, 2);
+});
