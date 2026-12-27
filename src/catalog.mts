@@ -49,9 +49,10 @@ export function evaluateCatalog(exitCode: number, agent: string, model: string, 
   if (!ids.has(model)) return 'NOT_LISTED';
   if (effort !== undefined) {
     if (!isTrimmedString(effort)) return 'INVALID_ARGS';
-    const {result} = envelope as {result:{models:{id:string; efforts:unknown[]}[]}};
-    const levels = result.models.find(row => row.id === model)!.efforts;
-    if (!levels.includes(effort)) return 'EFFORT_NOT_LISTED';
+    const {result} = envelope as {result:{models:{id:string; efforts:unknown[]; runningOnly?:boolean; effortsKnown?:boolean; levelVariants?:boolean}[]}};
+    const selected = result.models.find(row => row.id === model)!;
+    if (selected.runningOnly || selected.effortsKnown === false || selected.levelVariants ||
+      !selected.efforts.some(choice => isRecord(choice) && choice.value === effort)) return 'EFFORT_NOT_LISTED';
   }
   return 'LISTED';
 }

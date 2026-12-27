@@ -63,8 +63,9 @@ export function evaluateCatalog(exitCode, agent, model, envelope, effort) {
         if (!isTrimmedString(effort))
             return 'INVALID_ARGS';
         const { result } = envelope;
-        const levels = result.models.find(row => row.id === model).efforts;
-        if (!levels.includes(effort))
+        const selected = result.models.find(row => row.id === model);
+        if (selected.runningOnly || selected.effortsKnown === false || selected.levelVariants ||
+            !selected.efforts.some(choice => isRecord(choice) && choice.value === effort))
             return 'EFFORT_NOT_LISTED';
     }
     return 'LISTED';

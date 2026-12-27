@@ -102,9 +102,10 @@ test('Codex の共通ルート照会にエラーがあれば候補を採用し�
 test('試験用モデルと Low は同じ候補行で照合し、他の候補から補わない', () => {
   const id = 'gpt-6-luna';
   const argv = ['codex', id, '0', '--effort', 'low'];
-  const reply = efforts => withResult({agent:'codex',models:[{id,efforts},{id:model,efforts:['low']}]});
-  check('LISTED', reply(['low','medium']), argv);
-  check('EFFORT_NOT_LISTED', reply(['medium']), argv);
+  const low = {value:'low',label:'Low'};
+  const reply = efforts => withResult({agent:'codex',models:[{id,efforts},{id:model,efforts:[low]}]});
+  check('LISTED', reply([low]), argv);
+  check('EFFORT_NOT_LISTED', reply([{value:'medium',label:'Low'}]), argv);
   check('EFFORT_NOT_LISTED', reply([]), argv);
-  check('ORCA_ERROR', {...reply(['low']),error:{code:'resource_server_mismatch'}}, argv);
+  check('ORCA_ERROR', {...reply([low]),error:{code:'resource_server_mismatch'}}, argv);
 });
