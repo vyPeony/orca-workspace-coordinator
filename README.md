@@ -24,7 +24,7 @@ Ubuntu の隔離環境では専用 Bot から Codex Worker を起動し、SQLite
 | 配布物を更新 | `Update.cmd` | `node tools/update.mjs` |
 | 配布物を巻き戻す | `Rollback.cmd` | `node tools/update.mjs --rollback` |
 
-[SQLite の操作、Bot 向け手順、バックアップと復元](docs/workspace.md) を確認してください。初期設定は製品名と要求モデルの記録までです。実効モデルの確認や自律起動の許可は含みません。
+[製品 Bot の運用指示書](docs/bot.md) と [SQLite の操作・復元手順](docs/workspace.md) を確認してください。初期設定は製品名と要求モデルの記録までです。実効モデルの確認や自律起動の許可は含みません。
 
 更新を使う場合は ZIP の代わりに専用の Clone を用意します。
 
@@ -56,10 +56,8 @@ ZIP を展開しただけなら、個人データが入っていないことを�
 
 ## 運用・検証メモ
 
-[解説資料の目次](docs/README.md) から目的別に探せます。旧 Markdown 方式の資料は過去の運用を確認するために残しています。
+- [Bot の設定と再開](docs/bot.md) · [タスク・閲覧画面・復元](docs/workspace.md)
+- [モデル照会](docs/model-check.md) · [Windows 11 と Codex の統合試験](docs/windows-codex.md)
+- [検証結果](docs/validation-results.md) · [設計判断](docs/decisions/002-shared-sqlite.md) · [資料一覧と旧版資料](docs/README.md)
 
-- [日常運用と会話消失時の復旧](docs/operations.md) · [権限とデータの扱い](docs/security.md)
-- [設計](docs/architecture.md) · [Orca の版による違い](docs/research.md) · [モデル制御の判断](docs/decisions/001-policy-enforcement.md)
-- [Ubuntu・Windows での検証結果](docs/validation-results.md) · [Windows 実機での確認手順](docs/validation.md) · [次の検証項目](docs/next.md)
-
-Windows 11 と認証済み Copilot を組み合わせた実機検証は未完了です。Ubuntu の隔離環境で確認した範囲とは分けて記録しています。
+今回の最終検証対象は Windows 11 と Codex です。Copilot 固有の動作は対象外です。

@@ -1,10 +1,14 @@
-# 個人運用ガイド
+# SQLite 版ガイド
 
-> [SQLite 版の手順](workspace.md) を先に参照してください。以下の Markdown 台帳とタスク票は旧方式です。
+1. [導入と更新](../README.md) から始める。
+2. [SQLite の登録・閲覧・復旧](workspace.md) と [製品 Bot の運用指示書](bot.md) を使う。
+3. [モデルの診断](model-check.md)、[Windows と Codex の統合試験](windows-codex.md)、[実測と制約](validation-results.md) を確認する。
 
-初めて使うときは [インストール](../README.md) → [全体構成](architecture.md) → [Atlas の案件をたどる](walkthrough.md) の順に読む。会話を失ったときは、再インストールや新しい Worker の起動より先に [復旧の判断表](recovery.md) を開く。
+[共通 DB の設計判断](decisions/002-shared-sqlite.md) · [Orca の調査](research.md) · [更新と巻き戻し](update.md)
 
-## 目的から探す
+## 旧 Markdown 版の資料
+
+以下は過去の方式の参照用。現行の製品登録や Bot 設定には使用しない。
 
 | 知りたいこと | 解説 | 実際に使うもの |
 | --- | --- | --- |
@@ -21,10 +25,3 @@
 | 設定を変える、元に戻す | [権限と保存先](security.md) | [導入・撤回](setup.md)・[更新と復旧](update.md) |
 
 構成図は取得後にブラウザで開く。Markdown の本文だけでも同じ構成を追える。個人用の記録はこの `docs/` には置かない。
-
-## 証拠の読み分け
-
-- **運用ルール**：このガイドで本人と Bot が守る手順。禁止と書いた操作をシステムが必ず遮断するわけではない。
-- **仕様・実装**：[調査記録](research.md) の対象版と根拠を確認する。開発版にある引数が手元の配布版にあるとは限らない。
-- **実測**：[検証結果](validation-results.md) には試験ごとに環境と限界を記載。Ubuntu での Codex の実行、Copilot 起動前の観測、Windows での実行は別の証拠として扱う。
-- **未確認**：[次の判断基準](next.md) と [Windows 確認手順](validation.md) を参照。まず読み取りだけを行い、許可なしに Worker を起動しない。
