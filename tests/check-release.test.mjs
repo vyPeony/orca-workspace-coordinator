@@ -170,3 +170,9 @@ ubuntuTest('Node テストの失敗では子の出力を表示しない', (t) =>
   const marker = 'synthetic-test-detail-123';
   reject(t, ({ put }) => put('tests/smoke.test.mjs', `throw new Error('${marker}');\n`), /隔離 Node テスト/, marker);
 });
+
+ubuntuTest('SQLite の台帳本体とジャーナルを配布しない', (t) => {
+  for (const name of ['workspace.db','workspace.db-journal','workspace.db-wal']) {
+    reject(t, ({ put }) => put(name, '架空の台帳'), /機密候補/, name);
+  }
+});

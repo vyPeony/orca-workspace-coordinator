@@ -84,7 +84,7 @@ function checkArchive(git, oid, entries, scratch, cwd, env) {
 
 const privateNames = [
   /^(?:Projects|Common|Tasks|Outputs|local|private|SOUL\.md)(?:\/|$)/i,
-  /(?:^|\/)(?:\.env[^/]*|\.npmrc|\.netrc|\.git-credentials|\.aws|\.ssh|\.citations|\.orca|\.vscode|\.idea|node_modules|MEMORY\.md|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|(?:credentials|secrets)\.(?:json|toml|ya?ml)|[^/]+\.(?:pem|key|pfx|p12|kdbx|sqlite[^/]*|log|bak|local\.[^/]+))(?:\/|$)/i,
+  /(?:^|\/)(?:\.env[^/]*|\.npmrc|\.netrc|\.git-credentials|\.aws|\.ssh|\.citations|\.orca|\.vscode|\.idea|node_modules|MEMORY\.md|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|(?:credentials|secrets)\.(?:json|toml|ya?ml)|[^/]+\.(?:pem|key|pfx|p12|kdbx|db(?:-[^/]*)?|sqlite[^/]*|log|bak|local\.[^/]+))(?:\/|$)/i,
 ];
 const privateValues = [
   /-----BEGIN (?:[A-Z\d]+ )*PRIVATE KEY-----/,
