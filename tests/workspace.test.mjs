@@ -252,7 +252,7 @@ const paths=[...sources,...children,folder];
 const i=selector.startsWith('path:')?paths.indexOf(selector.slice(5)):addresses.indexOf(selector);
 function out(value){console.log(JSON.stringify(value))}
 if(group==='worktree' && cmd==='show' && flag==='--worktree' && i>=0){
-  const wt={id:i===4?'folder':'w'+i,repoId:'repo'+i%2,path:paths[i],hostId:'local',isBare:false,isArchived:false,
+  const wt={branch:process.env.BRANCH||'refs/heads/trial',head:'a'.repeat(40),id:i===4?'folder':'w'+i,repoId:'repo'+i%2,path:paths[i],hostId:'local',isBare:false,isArchived:false,
     address:{environment:'local',worktree:addresses[i]}};
   if(i===4){
     wt.taskFolderRoot=folder;
@@ -260,6 +260,17 @@ if(group==='worktree' && cmd==='show' && flag==='--worktree' && i>=0){
     if(process.env.WRONG_MEMBER)wt.taskFolderMembers[1].repoId='other';
   }
   out({ok:true,result:{worktree:wt}});
+}else if(group==='orchestration' && cmd==='worker-show'){
+  const requested={agent:'codex',model:'vendor/model',effort:'low'};
+  const dispatch={id:selector,runId:'run',taskId:'task',assigneeHandle:'sender',failureCount:0,
+    status:'completed',dispatchedAt:process.env.START||new Date().toISOString()};
+  const worker={dispatchId:selector,worktreeId:'folder',state:'succeeded',stage:'settled',
+    agentTerminalHandle:'sender',startOptions:{launch:{requested,effective:requested}}};
+  out({ok:true,result:{dispatch,worker}});
+}else if(group==='orchestration' && cmd==='inbox' && flag==='--run' && selector==='run'){
+  const row={type:'worker_done',id:'msg',run_id:'run',from_handle:'sender',
+    payload:JSON.stringify({dispatchId:'d',taskId:'task',outcome:'succeeded'})};
+  out({ok:true,result:{messages:process.env.TWICE?[row,{...row,id:'other'}]:[row]}});
 }else if(group==='agent' && cmd==='models' && flag==='--agent' && selector==='codex' &&
     rest[0]==='--worktree' && rest.slice(2).join(' ')==='--environment local --json'){
   require('node:fs').appendFileSync(${JSON.stringify(calls)},rest[1]+'\\n');
@@ -281,8 +292,40 @@ if(group==='worktree' && cmd==='show' && flag==='--worktree' && i>=0){
   assert.deepEqual(JSON.parse(result.stdout),{common:'resource_server_mismatch',members:['LISTED','LISTED']});
   assert.equal(result.stderr,'');
   assert.equal(readFileSync(calls,'utf8'),'id:folder\nidentity:wt2:local:c\nidentity:wt2:local:d\n');
+  const prepare=title=>['prepare','Atlas',exe,'codex','low',title,'範囲','条件',folder,...sources];
+  assert.deepEqual(ok('targets','Atlas').paths,sources);
+  reject(...prepare('不足').slice(0,-1));
+  const blocked=exec(...prepare('保留'));
+  assert.equal(blocked.status,1);
+  const waiting=JSON.parse(blocked.stdout);
+  assert.equal(waiting.ready,false);
+  assert.ok(!('selector' in waiting));
+  const accept=id=>['accept','Atlas',String(id),'1',exe,'d','報告','受入','証拠'];
+  reject(...accept(waiting.id));
+  assert.equal(ok('show','Atlas','2').status,'waiting');
   env.ROOT_OK='1';
   assert.deepEqual(ok(...args,...sources),{common:'LISTED',members:['LISTED','LISTED']});
+  const task=ok(...prepare('確認'));
+  assert.equal(task.selector,'id:folder');
+  assert.equal(task.ready,true);
+  reject(...prepare('確認'));
+  for(const [key,value] of Object.entries({TWICE:'1',START:'2000-01-01 00:00:00',BRANCH:'other',WRONG_MEMBER:'1'})){
+    env[key]=value;
+    reject(...accept(task.id));
+    delete env[key];
+    assert.deepEqual(ok('show','Atlas','3').dispatches,[]);
+  }
+  assert.equal(ok(...accept(task.id)).revision,4);
+  const restored=join(root,'Restored');
+  ok('restore',ok('backup').backup,restored);
+  env.OWC_HOME=restored;
+  const done=ok('show','Atlas','3');
+  assert.equal(done.status,'completed');
+  assert.deepEqual(done.placement.members.map(m=>m.checkout),children);
+  assert.equal(done.dispatches[0].message,'msg');
+  const single=ok(...prepare('単体').slice(0,8),sources[0]);
+  assert.equal(single.selector,'identity:wt2:local:a');
+  assert.equal(ok('show','Atlas',String(single.id)).placement.multi,false);
   assert.equal(ok('show','Atlas','1').revision,1);
 });
 
@@ -356,4 +399,17 @@ console.log(JSON.stringify({ok:true,result}));`,{mode:0o700});
   assert.equal(after.dispatches.length,2);
   assert.equal(after.dispatches.find(d=>d.dispatch==='d').message,'msg');
   assert.doesNotMatch(JSON.stringify(after),/private|sender/);
+});
+
+test('Bot の担当製品を指定すると別製品や管理操作を拒否する',t=>{
+  const {ok,reject,env}=fixture(t);
+  ok('product','Beacon','vendor/model');
+  env.OWC_PRODUCT='Atlas';
+  reject('pending','Beacon');
+  reject('task','Beacon','別件','範囲','条件','次手');
+  reject('backup');
+  reject('register','Atlas','file','path');
+  assert.equal(ok('pending','Atlas').tasks.length,1);
+  delete env.OWC_PRODUCT;
+  assert.deepEqual(ok('pending','Beacon').tasks,[]);
 });

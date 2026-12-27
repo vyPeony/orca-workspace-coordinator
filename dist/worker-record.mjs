@@ -81,3 +81,23 @@ export function verifyCompletion(reply, inbox, message) {
         field(row.from_handle) === dispatch.assigneeHandle && row.from_handle === worker.agentTerminalHandle &&
         payload.dispatchId === dispatch.id && payload.taskId === dispatch.taskId && payload.outcome === 'succeeded');
 }
+// 既存のタスク番号に、準備時点の構成を一度だけ関連付ける。
+export const placementTable = `CREATE TABLE IF NOT EXISTS task_placements(
+  task INTEGER PRIMARY KEY REFERENCES tasks, snapshot TEXT NOT NULL
+) STRICT;`;
+export function hasPlacements(db) {
+    return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='task_placements'").get());
+}
+export function completionId(reply, inbox) {
+    const dispatch = record(record(reply).dispatch);
+    const rows = record(inbox).messages;
+    requireInput(Array.isArray(rows));
+    const matches = rows.filter(row => {
+        if (row?.type !== 'worker_done' || row.run_id !== dispatch.runId)
+            return false;
+        const payload = typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload;
+        return payload?.dispatchId === dispatch.id;
+    });
+    requireInput(matches.length === 1);
+    return field(matches[0].id);
+}

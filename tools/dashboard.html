@@ -60,13 +60,19 @@ function render(data){
    item.id='task-'+t.id;item.open=open.has(item.id);
    head.append(badge,el('small',t.product),el('strong',t.title),el('time',new Date(t.updated).toLocaleString('ja-JP')));
    item.append(head,el('article',['対象・許可範囲　'+t.scope,'完了条件　'+t.criteria,t.next&&'次の作業　'+t.next,t.result&&'結果　'+t.result,t.evidence&&'根拠　'+t.evidence].filter(Boolean).join('\n')));
+   if(t.placement){
+     const {root,diagnosis,members}=t.placement;
+     const lines=['準備時の作業場所　'+root,'モデル候補　'+diagnosis.common];
+     members.forEach((m,i)=>lines.push(m.checkout+'　'+m.branch+'　'+m.head+(diagnosis.members[i]?'　'+diagnosis.members[i]:'')));
+     item.append(el('article',lines.join('\n')));
+   }
    for(const d of t.history)item.append(el('article',assignment(d)));
    tasks.append(item);
  }
  if(!data.tasks.length)tasks.append(el('p','該当するタスクはありません'));
  $('#count').textContent=data.total+' 件中 '+(data.tasks.length?offset+1:0)+'–'+(offset+data.tasks.length)+' 件';
  $('#prev').disabled=!offset;$('#next').disabled=offset+30>=data.total;
- $('#repos').replaceChildren(...data.repos.map(r=>el('p',r.product+'　'+r.workspace+'　'+r.path)));
+ $('#repos').replaceChildren(...data.repos.map(r=>el('p',r.product+'　'+r.path)));
  if(!data.repos.length)$('#repos').append(el('p','登録はありません'));
 }
 async function poll(){

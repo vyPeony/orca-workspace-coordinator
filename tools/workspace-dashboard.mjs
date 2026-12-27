@@ -1,4 +1,4 @@
-import { hasContext, historyQuery, selectionWarning } from '../dist/worker-record.mjs';
+import { hasPlacements, hasContext, historyQuery, selectionWarning } from '../dist/worker-record.mjs';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -18,8 +18,14 @@ function snapshot(db,params) {
     const total=db.prepare('SELECT count(*) AS n FROM tasks'+filter).get(...args).n;
     const tasks=db.prepare('SELECT * FROM tasks'+filter+' ORDER BY updated DESC,id DESC LIMIT 30 OFFSET ?').all(...args,offset);
     const history=db.prepare(historyQuery(hasContext(db),true));
-    for (const task of tasks) task.history=history.all(task.id).map(d=>({...d,warning:selectionWarning(d)}));
-    const repos=db.prepare("SELECT * FROM repos WHERE ?='' OR product=? ORDER BY product,path").all(product,product);
+    const placement=hasPlacements(db)?db.prepare('SELECT snapshot FROM task_placements WHERE task=?'):null;
+    for (const task of tasks) {
+      task.history=history.all(task.id).map(d=>({...d,warning:selectionWarning(d)}));
+      const saved=JSON.parse(placement?.get(task.id)?.snapshot??'null');
+      if (saved) task.placement={root:saved.root,diagnosis:saved.diagnosis,
+        members:saved.members.map(({source,checkout,branch,head})=>({source,checkout,branch,head}))};
+    }
+    const repos=db.prepare("SELECT product,path FROM repos WHERE ?='' OR product=? ORDER BY product,path").all(product,product);
     return {products,counts,total,tasks,repos};
   } finally { db.exec('ROLLBACK'); }
 }

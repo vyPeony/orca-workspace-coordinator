@@ -10,7 +10,8 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { change, number, requireInput, schema } from '../dist/workspace.mjs';
 
-import { contextTable, extractWorker, record, hasContext, historyQuery, selectionWarning, verifyCompletion } from '../dist/worker-record.mjs';
+import { contextTable, extractWorker, record, hasContext, historyQuery, selectionWarning, verifyCompletion,
+  placementTable, hasPlacements, completionId } from '../dist/worker-record.mjs';
 
 process.umask(0o077);
 const home = process.env.OWC_HOME ?? join(homedir(), '.orca-coordinator');
@@ -114,9 +115,16 @@ function identify(executable,repo,folder=false) {
       JSON.stringify(wt.taskFolderMembers)===JSON.stringify(again.taskFolderMembers)));
   return wt;
 }
-async function probe(path,product,[exe,agent,effort,root,...sources]) {
-  requireInput(['codex','copilot'].includes(agent) && /^[a-z0-9_-]+$/i.test(effort) &&
-    sources.length && new Set(sources).size===sources.length);
+function registration(db,product,source) {
+  const rows=db.prepare('SELECT * FROM repos WHERE product=? AND path=?').all(product,source);
+  requireInput(rows.length===1);
+  return rows[0];
+}
+
+async function locate(path,product,exe,root,sources) {
+  const multi=sources.length>0;
+  const paths=multi?sources:[root];
+  requireInput(new Set(paths).size===paths.length);
   for (const dir of [root,...sources]) requireInput(isAbsolute(dir) && realpathSync.native(dir)===dir);
   const {model,repos}=await retry(()=>{
     const db=open(path,true);
@@ -124,30 +132,37 @@ async function probe(path,product,[exe,agent,effort,root,...sources]) {
       db.exec('BEGIN');
       const config=db.prepare('SELECT model FROM products WHERE product=?').get(product);
       requireInput(config);
-      const repos=sources.map(source=>{
-        const rows=db.prepare('SELECT repo FROM repos WHERE product=? AND path=?').all(product,source);
-        requireInput(rows.length===1);
-        return rows[0].repo;
-      });
-      return {...config,repos};
+      return {...config,repos:paths.map(source=>registration(db,product,source))};
     } finally {db.close();}
   });
-  // メンバーの過不足やすり替わりは、モデル照会より前に検出する。
-  requireInput(new Set(repos).size===sources.length);
-  const folder=identify(exe,root,true);
-  const members=folder.taskFolderMembers;
-  requireInput(members.length===sources.length);
-  const children=sources.map((source,index)=>{
-    const matches=members.filter(m=>m.kind==='git' && isAbsolute(m.sourcePath) && resolve(m.sourcePath)===source);
-    requireInput(matches.length===1 && matches[0].repoId===repos[index]);
-    const checkout=matches[0].checkoutPath;
-    requireInput(isAbsolute(checkout) && realpathSync.native(checkout)===resolve(checkout) &&
-      !outside(root,checkout) && resolve(checkout)!==root);
-    const wt=identify(exe,resolve(checkout));
-    requireInput(wt.hostId==='local' && wt.repoId===repos[index]);
-    return wt;
-  });
-  requireInput(new Set(children.map(w=>w.address.worktree)).size===children.length);
+  requireInput(new Set(repos.map(r=>r.repo)).size===paths.length);
+  const target=identify(exe,root,multi);
+  requireInput(target.hostId==='local');
+  let children;
+  if (!multi) {
+    const [r]=repos;
+    requireInput(target.repoId===r.repo && target.address.worktree===r.selector &&
+      (target.workspaceId??'未確認')===r.workspace);
+    children=[target];
+  } else {
+    const members=target.taskFolderMembers;
+    requireInput(members.length===sources.length);
+    children=repos.map(({path:source,repo})=>{
+      const matches=members.filter(m=>m.kind==='git' && isAbsolute(m.sourcePath) && resolve(m.sourcePath)===source);
+      requireInput(matches.length===1 && matches[0].repoId===repo);
+      const checkout=matches[0].checkoutPath;
+      requireInput(isAbsolute(checkout) && realpathSync.native(checkout)===resolve(checkout) &&
+        !outside(root,checkout) && resolve(checkout)!==root);
+      const wt=identify(exe,resolve(checkout));
+      requireInput(wt.hostId==='local' && wt.repoId===repo);
+      return wt;
+    });
+    requireInput(new Set(children.map(w=>w.address.worktree)).size===children.length);
+  }
+  return {model,repos,target,children,multi};
+}
+function diagnose(exe,agent,effort,{model,target,children,multi}) {
+  requireInput(['codex','copilot'].includes(agent) && typeof effort==='string' && /^[a-z0-9_-]+$/i.test(effort));
   function check(wt) {
     const {exit,reply}=invoke(exe,['agent','models','--agent',agent,'--worktree',wt.address.worktree]);
     const code=reply?.error?.code;
@@ -155,17 +170,43 @@ async function probe(path,product,[exe,agent,effort,root,...sources]) {
       'selector_not_found','agent_unconfigured'].includes(code)) return code;
     return evaluateCatalog(exit,agent,model,reply,effort);
   }
-  const common=check(folder), results=children.map(check);
-  if (common!=='LISTED' || results.some(value=>value!=='LISTED')) process.exitCode=1;
-  return {common, members:results};
+  const common=check(target), members=multi?children.map(check):[];
+  const ready=common==='LISTED' && members.every(value=>value==='LISTED');
+  return {common,members,ready};
 }
-const operations=['setup','init','restore','dashboard','probe','list','pending','show','backup',
+function placementOf({target,children,multi,repos,model}) {
+  const members=children.map((w,i)=>{
+    requireInput(typeof w.branch==='string' && w.branch.length && typeof w.head==='string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(w.head));
+    return {source:repos[i].path,repo:w.repoId,checkout:resolve(w.path),selector:w.address.worktree,
+      branch:w.branch.replace(/^refs\/heads\//,''),head:w.head};
+  });
+  return {root:resolve(target.path),selector:target.address.worktree,multi,model,members};
+}
+function confirmRegistration(db,product,{repos,model}) {
+  requireInput(db.prepare('SELECT model FROM products WHERE product=?').get(product)?.model===model);
+  for(const r of repos) {
+    const row=registration(db,product,r.path);
+    requireInput(row.selector===r.selector && row.repo===r.repo && row.workspace===r.workspace);
+  }
+}
+const operations=['setup','init','restore','dashboard','probe','targets','prepare','list','pending','show','backup',
   'product','register','repo','task','progress','complete','dispatch','capture','receipt','accept'];
 async function main([op,product,...args]) {
   requireInput(Number(process.versions.node.split('.')[0])>=26);
+  const assigned=process.env.OWC_PRODUCT;
+  if (assigned!==undefined && (!assigned || product!==assigned ||
+      ['setup','init','restore','dashboard','backup','product','register','repo'].includes(op))) {
+    throw new Error('OWC_PRODUCT');
+  }
   checkRoot(home);
   const path=join(home,file);
-  if (op==='probe') return probe(path,product,args);
+  if (op==='probe') {
+    const [exe,agent,effort,root,...sources]=args;
+    requireInput(sources.length);
+    const {common,members,ready}=diagnose(exe,agent,effort,await locate(path,product,exe,root,sources));
+    if (!ready) process.exitCode=1;
+    return {common,members};
+  }
   if (op==='setup') {
     requireInput(product===undefined);
     const {createInterface}=await import('node:readline');
@@ -222,34 +263,63 @@ async function main([op,product,...args]) {
       imports.push([repo,wt.repoId,wt.workspaceId??'未確認',wt.address.worktree]);
     }
   }
-  let capture;
+  let capture,preparation;
+  if (op==='prepare') {
+    const [exe,agent,effort,title,scope,criteria,root,...sources]=args;
+    requireInput([title,scope,criteria].every(v=>v?.trim()));
+    const location=await locate(path,product,exe,root,sources);
+    const placement=placementOf(location);
+    const diagnosis=diagnose(exe,agent,effort,location);
+    preparation={location,title,scope,criteria,snapshot:{...placement,agent,effort,diagnosis}};
+  }
   if (op==='capture' || op==='accept') {
-    const [key,version,exe,dispatch,run,repo,message]=args;
-    requireInput((op==='capture'?args.length===6:args.length===10) && [dispatch,run].every(v=>/^[a-z0-9][a-z0-9._:@+-]{0,255}$/i.test(v)) &&
-      isAbsolute(repo) && realpathSync.native(repo)===repo);
-    const target=await retry(()=>{
+    const short=op==='accept' && args.length===7;
+    const [key,version,exe,dispatch]=args;
+    requireInput(short || args.length===(op==='capture'?6:10));
+    const validId=v=>typeof v==='string' && /^[a-z0-9][a-z0-9._:@+-]{0,255}$/i.test(v);
+    requireInput(validId(dispatch));
+    const saved=await retry(()=>{
       const db=open(path,true);
       try {
-        const rows=db.prepare(`SELECT r.*,p.model FROM tasks t JOIN products p USING(product) JOIN repos r USING(product)
-          WHERE t.product=? AND t.id=? AND t.revision=? AND t.status!='completed' AND r.path=?`)
-          .all(product,number(key),number(version),repo);
-        requireInput(rows.length===1);
-        return rows[0];
-      } finally { db.close(); }
+        db.exec('BEGIN');
+        requireInput(db.prepare("SELECT 1 FROM tasks WHERE product=? AND id=? AND revision=? AND status!='completed'")
+          .get(product,number(key),number(version)));
+        return hasPlacements(db)?JSON.parse(db.prepare('SELECT snapshot FROM task_placements WHERE task=?').get(number(key))?.snapshot??'null'):null;
+      } finally {db.close();}
     });
-    const wt=identify(exe,repo);
-    requireInput(wt.hostId==='local' && wt.repoId===target.repo && wt.address.worktree===target.selector &&
-      (wt.workspaceId??'未確認')===target.workspace);
-    const reply=query(exe,['orchestration','worker-show','--dispatch',dispatch,'--full']);
-    const data=extractWorker(reply,dispatch,run,wt.id);
-    requireInput(data.requested===target.model);
-    if (op==='accept') {
-      requireInput(!selectionWarning(data) && message.trim());
-      verifyCompletion(reply,query(exe,['orchestration','inbox','--run',run,'--full']),message);
+    const repo=short?saved?.root:args[5];
+    requireInput(repo && (!saved || saved.root===repo));
+    const location=await locate(path,product,exe,repo,saved?.multi?saved.members.map(m=>m.source):[]);
+    const wt=location.target;
+    if (saved) {
+      const current=placementOf(location);
+      requireInput(current.selector===saved.selector && current.model===saved.model &&
+        current.members.length===saved.members.length && current.members.every((m,i)=>{
+          const old=saved.members[i];
+          return m.repo===old.repo && m.selector===old.selector && m.checkout===old.checkout && m.branch===old.branch;
+        }));
     }
-    capture={data,target,worktree:wt.id};
+    const reply=query(exe,['orchestration','worker-show','--dispatch',dispatch,'--full']);
+    if (saved) {
+      const started=reply.dispatch?.dispatchedAt;
+      requireInput(typeof started==='string' && Date.parse(started.includes('T')?started:started.replace(' ','T')+'Z')>=saved.preparedAt);
+    }
+    const run=short?reply.dispatch?.runId:args[4];
+    requireInput(validId(run));
+    const data=extractWorker(reply,dispatch,run,wt.id);
+    requireInput(data.requested===location.model);
+    let message;
+    if (op==='accept') {
+      requireInput(!selectionWarning(data) && (!saved || (saved.diagnosis.ready &&
+        data.agent===saved.agent && data.requestedEffort===saved.effort)));
+      const inbox=query(exe,['orchestration','inbox','--run',run,'--full']);
+      message=short?completionId(reply,inbox):args[6];
+      requireInput(message.trim());
+      verifyCompletion(reply,inbox,message);
+    }
+    capture={data,location,message};
   }
-  const reading=op==='list' || op==='show' || op==='pending';
+  const reading=['list','show','pending','targets'].includes(op);
   requireInput(operations.includes(op));
   return retry(()=>{
     const db=open(path,reading);
@@ -264,29 +334,46 @@ async function main([op,product,...args]) {
             WHERE product=? AND status IN ('active','waiting') ORDER BY updated DESC,id DESC`).all(product);
           return {product,tasks};
         }
+        if (op==='targets') return {...config,paths:db.prepare('SELECT path FROM repos WHERE product=? ORDER BY path').all(product).map(r=>r.path)};
         if (op==='list') return { ...config,repos:db.prepare('SELECT * FROM repos WHERE product=?').all(product),
           tasks:db.prepare('SELECT * FROM tasks WHERE product=? ORDER BY updated DESC').all(product) };
         const task=db.prepare('SELECT * FROM tasks WHERE product=? AND id=?').get(product,number(args[0]));
         requireInput(task);
         const dispatches=db.prepare(historyQuery(hasContext(db),false)).all(task.id);
-        return {...task,model:config.model,dispatches};
+        const placement=hasPlacements(db)?JSON.parse(db.prepare('SELECT snapshot FROM task_placements WHERE task=?').get(task.id)?.snapshot??'null'):null;
+        return {...task,model:config.model,placement,dispatches};
       }
       if (op==='backup') { requireInput(!product); return {backup:backup(db,true)}; }
       requireInput(product);
       backup(db,false);
-      if (imports.length>1 || (capture && !hasContext(db))) backup(db,true);
+      if (imports.length>1 || (capture && !hasContext(db)) || (preparation && !hasPlacements(db))) backup(db,true);
       db.exec('BEGIN IMMEDIATE');
       let result;
-      if (capture) {
-        const {data:d,target,worktree}=capture;
-        requireInput(db.prepare('SELECT 1 FROM repos JOIN products USING(product) WHERE product=? AND path=? AND selector=? AND repo=? AND workspace=? AND model=?')
-          .get(product,target.path,target.selector,target.repo,target.workspace,d.requested));
+      if (preparation) {
+        const {location,title,scope,criteria,snapshot}=preparation;
+        confirmRegistration(db,product,location);
+        db.exec(placementTable);
+        requireInput(!db.prepare(`SELECT 1 FROM tasks t JOIN task_placements p ON t.id=p.task
+          WHERE product=? AND title=? AND status!='completed' AND json_extract(snapshot,'$.root')=?`).get(product,title,snapshot.root));
+        const {ready}=snapshot.diagnosis;
+        const next=ready?'起動照合中。再割当前に実行状況を確認':'候補照会失敗。起動を保留';
+        const task=change(db,'task',product,[title,scope,criteria,next]);
+        db.prepare("UPDATE tasks SET status='waiting' WHERE id=?").run(task.id);
+        // Orca の dispatchedAt は秒精度。準備前の古い割当を取り込まない。
+        snapshot.preparedAt=Math.floor(Date.now()/1000)*1000;
+        db.prepare('INSERT INTO task_placements VALUES (?,?)').run(task.id,JSON.stringify(snapshot));
+        result={...task,ready,model:snapshot.model,...(ready?{selector:snapshot.selector}:{diagnosis:snapshot.diagnosis})};
+        if (!ready) process.exitCode=1;
+      } else if (capture) {
+        const {data:d,location,message}=capture;
+        confirmRegistration(db,product,location);
+        const target=location.target;
         db.exec(contextTable);
         result=change(db,'dispatch',product,[args[0],args[1],d.dispatch,d.run,d.task,d.worker,d.effective]);
-        db.prepare('INSERT INTO dispatch_context VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(d.dispatch,worktree,
-          target.selector,target.path,d.agent,d.effectiveAgent,d.requestedEffort,d.effectiveEffort,d.runtimeModel,d.runtimeEffort,d.state);
+        db.prepare('INSERT INTO dispatch_context VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(d.dispatch,target.id,
+          target.address.worktree,target.path,d.agent,d.effectiveAgent,d.requestedEffort,d.effectiveEffort,d.runtimeModel,d.runtimeEffort,d.state);
         if (op==='accept') {
-          const [message,report,conclusion,evidence]=args.slice(6);
+          const [report,conclusion,evidence]=args.slice(-3);
           result=change(db,'receipt',product,[args[0],String(result.revision),d.dispatch,message,report,conclusion,evidence]);
           result=change(db,'complete',product,[args[0],String(result.revision),conclusion,evidence]);
         } else if (selectionWarning(d)) {
@@ -300,6 +387,7 @@ async function main([op,product,...args]) {
   });
 }
 function failure(error,op) {
+  if (error.message==='OWC_PRODUCT') return '担当製品と操作を確認してください。Git 名ではなく OWC_PRODUCT の製品名を使ってください。';
   if (error.message.startsWith('別の更新または初期化')) return error.message;
   if (!operations.includes(op)) return '操作名を確認してください。使用可能な操作は '+operations.join(', ')+' です。';
   if (Number(process.versions.node.split('.')[0])<26) return 'Node.js 26 以上が必要です。';
@@ -307,6 +395,7 @@ function failure(error,op) {
     return 'アクセスが拒否されたか、読み取り専用です。保存先と操作権限を確認し、更新前に対象の状態を再照合してください。';
   if ((error.errcode & 255)===5) return 'DB が使用中です。状態を再確認してください。';
   if (op==='accept') return '一括受入を中止しました。show で版と保存状態を確認し、対象・起動記録・完了通知・未報告の割当を照合してください。';
+  if (op==='prepare') return '準備を中止しました。pending で重複を確認し、単体 Git なら末尾は登録パス 1 個だけ、既存 Task Folder なら共通ルートと対象の元 Git を指定してください。';
   if (op==='probe') return '診断を中止しました。製品登録、作業場所、対象メンバー、Orca の応答を確認してください。';
   return '処理を中止しました。保存先、入力、重複、更新版を確認してください。';
 }
