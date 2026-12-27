@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { selectionWarning, contextTable } from '../dist/worker-record.mjs';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { spawnSync,spawn } from 'node:child_process';
@@ -190,4 +191,46 @@ test('再開候補は担当製品の未完了の要約だけを返し、本文�
   assert.equal(ok('show','Atlas','4').next,'復元後に再照合');
   assert.equal(ok('show','Atlas','3').result,'完了');
   reject('show','Atlas','2');
+});
+
+test('要求・起動記録・実行時の差異と欠落を区別する',()=>{
+  const selection={agent:'codex',effectiveAgent:'codex',requested:'vendor/model',effective:'vendor/model',
+    requestedEffort:'low',effectiveEffort:'low'};
+  assert.equal(selectionWarning(selection),null);
+  assert.equal(selectionWarning({requested:'manual',effective:'manual'}),null);
+  for (const key of ['effective','effectiveAgent','effectiveEffort','runtimeModel','runtimeEffort'])
+    assert.match(selectionWarning({...selection,[key]:'different'}),/異なります/);
+  for (const key of ['effectiveAgent','requestedEffort','effectiveEffort'])
+    assert.match(selectionWarning({...selection,[key]:null}),/欠けて/);
+  assert.match(selectionWarning({...selection,effective:'未確認'}),/欠けて/);
+});
+
+test('画面を開いたまま初回取り込み後の強度と差異を取得し、別製品と再照会情報は返さない',async t=>{
+  const {tool,env,home,ok}=fixture(t);
+  ok('product','Beacon','vendor/model');
+  ok('task','Beacon','非対象の履歴','対象','条件','次');
+  ok('dispatch','Atlas','1','1','d','r','t','未確認','vendor/model');
+  const viewer=spawn(process.execPath,[tool,'dashboard'],{env,timeout:15000});
+  try {
+    const url=new URL((await once(viewer.stdout,'data'))[0].toString().trim());
+    const headers={Authorization:'Bearer '+url.hash.slice(1)};
+    const api=url.origin+'/data?product=Atlas';
+    const first=await (await fetch(api,{headers})).json();
+    assert.equal(first.tasks[0].history[0].warning,null);
+    const db=new DatabaseSync(join(home,'workspace.db'));
+    try {
+      db.exec(contextTable);
+      db.prepare('INSERT INTO dispatch_context VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(
+        'd','wt','selector','Client','codex','codex','low','low','vendor/model','high','succeeded');
+    } finally {db.close();}
+    const after=await (await fetch(api+'&version='+first.version,{headers})).json();
+    assert.equal(after.tasks.length,1);
+    const [row]=after.tasks[0].history;
+    assert.equal(row.runtimeEffort,'high');
+    assert.equal(row.requestedEffort,'low');
+    assert.equal(row.observedState,'succeeded');
+    assert.match(row.warning,/異なります/);
+    assert.ok(!('selector' in row) && !('worktree' in row));
+    assert.ok(!JSON.stringify(after.tasks).includes('非対象の履歴'));
+  } finally {viewer.kill(); await once(viewer,'exit');}
 });

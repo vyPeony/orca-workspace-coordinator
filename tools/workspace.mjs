@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { change, number, requireInput, schema } from '../dist/workspace.mjs';
 
-import { contextTable, extractWorker, record } from '../dist/worker-record.mjs';
+import { contextTable, extractWorker, record, hasContext, historyQuery, selectionWarning } from '../dist/worker-record.mjs';
 
 process.umask(0o077);
 const home = process.env.OWC_HOME ?? join(homedir(), '.orca-coordinator');
@@ -104,9 +104,6 @@ function identify(executable,repo) {
     wt.address.worktree===again.address.worktree);
   return wt;
 }
-function hasContext(db) {
-  return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='dispatch_context'").get());
-}
 async function main([op,product,...args]) {
   requireInput(Number(process.versions.node.split('.')[0])>=26);
   checkRoot(home);
@@ -186,7 +183,7 @@ async function main([op,product,...args]) {
     requireInput(wt.hostId==='local' && wt.repoId===target.repo && wt.address.worktree===target.selector &&
       (wt.workspaceId??'未確認')===target.workspace);
     const data=extractWorker(query(exe,['orchestration','worker-show','--dispatch',dispatch,'--full']),dispatch,run,wt.id);
-    requireInput(data.model===target.model);
+    requireInput(data.requested===target.model);
     capture={data,target,worktree:wt.id};
   }
   const reading=op==='list' || op==='show' || op==='pending';
@@ -208,11 +205,7 @@ async function main([op,product,...args]) {
           tasks:db.prepare('SELECT * FROM tasks WHERE product=? ORDER BY updated DESC').all(product) };
         const task=db.prepare('SELECT * FROM tasks WHERE product=? AND id=?').get(product,number(args[0]));
         requireInput(task);
-        const context=hasContext(db);
-        const dispatches=db.prepare(`SELECT d.*,r.message,r.report,r.acceptance,r.evidence,r.created AS received
-          ${context?',c.worktree,c.selector,c.path,c.agent,c.effectiveAgent,c.requestedEffort,c.effectiveEffort,c.runtimeModel,c.runtimeEffort,c.observedState':''}
-          FROM dispatches d LEFT JOIN receipts r USING(dispatch)
-          ${context?'LEFT JOIN dispatch_context c USING(dispatch)':''} WHERE task=? ORDER BY d.created`).all(task.id);
+        const dispatches=db.prepare(historyQuery(hasContext(db),false)).all(task.id);
         return {...task,model:config.model,dispatches};
       }
       if (op==='backup') { requireInput(!product); return {backup:backup(db,true)}; }
@@ -224,13 +217,12 @@ async function main([op,product,...args]) {
       if (capture) {
         const {data:d,target,worktree}=capture;
         requireInput(db.prepare('SELECT 1 FROM repos JOIN products USING(product) WHERE product=? AND path=? AND selector=? AND repo=? AND workspace=? AND model=?')
-          .get(product,target.path,target.selector,target.repo,target.workspace,d.model));
+          .get(product,target.path,target.selector,target.repo,target.workspace,d.requested));
         db.exec(contextTable);
         result=change(db,'dispatch',product,[args[0],args[1],d.dispatch,d.run,d.task,d.worker,d.effective]);
         db.prepare('INSERT INTO dispatch_context VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(d.dispatch,worktree,
           target.selector,target.path,d.agent,d.effectiveAgent,d.requestedEffort,d.effectiveEffort,d.runtimeModel,d.runtimeEffort,d.state);
-        if (d.effectiveAgent!==d.agent || !d.requestedEffort || d.requestedEffort!==d.effectiveEffort ||
-            (d.runtimeModel && d.runtimeModel!==d.model) || (d.runtimeEffort && d.runtimeEffort!==d.requestedEffort)) {
+        if (selectionWarning(d)) {
           db.prepare("UPDATE tasks SET status='waiting' WHERE id=?").run(result.id);
           result.status='waiting';
         }

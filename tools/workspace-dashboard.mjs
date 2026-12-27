@@ -1,3 +1,4 @@
+import { hasContext, historyQuery, selectionWarning } from '../dist/worker-record.mjs';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -16,9 +17,8 @@ function snapshot(db,params) {
     const counts=db.prepare("SELECT status,count(*) AS n FROM tasks WHERE ?='' OR product=? GROUP BY status").all(product,product);
     const total=db.prepare('SELECT count(*) AS n FROM tasks'+filter).get(...args).n;
     const tasks=db.prepare('SELECT * FROM tasks'+filter+' ORDER BY updated DESC,id DESC LIMIT 30 OFFSET ?').all(...args,offset);
-    const history=db.prepare(`SELECT d.*,r.message,r.report,r.acceptance,r.evidence FROM dispatches d
-      LEFT JOIN receipts r USING(dispatch) WHERE task=? ORDER BY d.created DESC`);
-    for (const task of tasks) task.history=history.all(task.id);
+    const history=db.prepare(historyQuery(hasContext(db),true));
+    for (const task of tasks) task.history=history.all(task.id).map(d=>({...d,warning:selectionWarning(d)}));
     const repos=db.prepare("SELECT * FROM repos WHERE ?='' OR product=? ORDER BY product,path").all(product,product);
     return {products,counts,total,tasks,repos};
   } finally { db.exec('ROLLBACK'); }

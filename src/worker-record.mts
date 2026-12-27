@@ -39,10 +39,39 @@ export function extractWorker(reply:unknown, expectedDispatch:string, expectedRu
   return {
     dispatch: expectedDispatch, run: expectedRun, task: field(dispatch.taskId),
     worker: '未確認',
-    model: field(requested.model), effective: optional(effective.model) ?? '未確認',
+    requested: field(requested.model), effective: optional(effective.model) ?? '未確認',
     requestedEffort: optional(requested.effort), effectiveEffort: optional(effective.effort),
     runtimeModel: admitted ? optional(runtime.model) : null,
     runtimeEffort: admitted ? optional(runtime.effort) : null,
     state: field(worker.state), agent: field(requested.agent ?? options.agent), effectiveAgent: optional(effective.agent)
   };
+}
+
+export function hasContext(db:{prepare(sql:string):{get():unknown}}) {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='dispatch_context'").get());
+}
+
+// 閲覧画面には再照会専用のセレクターを渡さない。
+export function historyQuery(context:boolean, dashboard:boolean) {
+  return `SELECT d.*,r.message,r.report,r.acceptance,r.evidence,r.created AS received
+    ${context?',c.path,c.agent,c.effectiveAgent,c.requestedEffort,c.effectiveEffort,c.runtimeModel,c.runtimeEffort,c.observedState':''}
+    ${context && !dashboard?',c.worktree,c.selector':''}
+    FROM dispatches d LEFT JOIN receipts r USING(dispatch)
+    ${context?'LEFT JOIN dispatch_context c USING(dispatch)':''}
+    WHERE task=? ORDER BY d.created ${dashboard?'DESC':'ASC'}`;
+}
+
+type Selection = {
+  requested:string; effective:string; agent?:string; effectiveAgent?:string|null;
+  requestedEffort?:string|null; effectiveEffort?:string|null;
+  runtimeModel?:string|null; runtimeEffort?:string|null;
+};
+export function selectionWarning(d:Selection) {
+  const differs=(expected?:string|null,actual?:string|null)=>expected && actual && actual!=='未確認' && actual!==expected;
+  if (differs(d.requested,d.effective) || differs(d.agent,d.effectiveAgent) ||
+      differs(d.requestedEffort,d.effectiveEffort) || differs(d.requested,d.runtimeModel) ||
+      differs(d.requestedEffort,d.runtimeEffort)) return 'Agent・モデル・推論強度のいずれかが要求と異なります';
+  if (d.effective==='未確認' || (d.agent && (!d.effectiveAgent || !d.requestedEffort || !d.effectiveEffort)))
+    return '起動情報に欠けている項目があります';
+  return null;
 }

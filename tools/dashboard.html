@@ -33,6 +33,19 @@ function reset(){offset=0;refresh()}
 function refresh(){generation++;version='';clearTimeout(timer);timer=setTimeout(poll,120)}
 $('select').onchange=reset;$('input').oninput=reset;
 $('#prev').onclick=()=>{offset-=30;refresh()};$('#next').onclick=()=>{offset+=30;refresh()};
+function assignment(d){
+ const choice=(agent,model,effort)=>[agent,model,effort].filter(Boolean).join(' · ');
+ const lines=['割当　'+d.dispatch];
+ if(d.worker!=='未確認')lines.push('Worker　'+d.worker);
+ if(d.observedState)lines.push('取得時の状態　'+d.observedState,'作業場所　'+d.path);
+ lines.push('要求　'+choice(d.agent,d.requested,d.requestedEffort),
+   '起動記録　'+choice(d.effectiveAgent,d.effective,d.effectiveEffort));
+ if(d.observedState){
+   lines.push('実行時の記録　'+(choice(null,d.runtimeModel,d.runtimeEffort)||'未確認'));
+ }
+ if(d.warning)lines.push('要確認　'+d.warning);
+ return [...lines,d.report||'報告待ち',d.acceptance,d.evidence].filter(Boolean).join('\n');
+}
 function render(data){
  const select=$('select'),product=select.value;
  select.replaceChildren(new Option('全製品',''),...data.products.map(p=>new Option(p.product+' · '+p.model,p.product)));select.value=product;
@@ -47,7 +60,7 @@ function render(data){
    item.id='task-'+t.id;item.open=open.has(item.id);
    head.append(badge,el('small',t.product),el('strong',t.title),el('time',new Date(t.updated).toLocaleString('ja-JP')));
    item.append(head,el('article',['対象・許可範囲　'+t.scope,'完了条件　'+t.criteria,t.next&&'次の作業　'+t.next,t.result&&'結果　'+t.result,t.evidence&&'根拠　'+t.evidence].filter(Boolean).join('\n')));
-   for(const d of t.history)item.append(el('article',['Worker　'+d.worker+'　割当　'+d.dispatch,'要求　'+d.requested+'　実効　'+d.effective,d.report||'報告待ち',d.acceptance,d.evidence].filter(Boolean).join('\n')));
+   for(const d of t.history)item.append(el('article',assignment(d)));
    tasks.append(item);
  }
  if(!data.tasks.length)tasks.append(el('p','該当するタスクはありません'));
