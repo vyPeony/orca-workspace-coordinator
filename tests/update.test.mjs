@@ -513,6 +513,30 @@ test('初期化の中止・入力エラー・ドライランはロックを解�
   assert.ok(!existsSync(f.privateRoot));
 });
 
+test('テンプレートの更新・巻き戻し・再更新で旧版から使う個人設定と作業票を保持する', (t) => {
+  const f = overlapFixture(t);
+  const init = f.runNode(f.initializer(), f.input + 'yes\n');
+  assert.equal(init.status, 0, init.stderr);
+  assert.deepEqual(readdirSync(f.project).sort(), ['PROJECT.md', 'REPOSITORIES.md']);
+  put(f.project, 'Tasks/active/Atlas.md', '作業中の架空案件\r\n');
+  put(f.privateRoot, 'Backup/SOUL.md', '架空の設定控え\r\n');
+  const snapshot = () => readdirSync(f.privateRoot, { recursive: true }).sort().map((name) => {
+    const path = join(f.privateRoot, name);
+    return [name, statSync(path).isDirectory() ? null : readFileSync(path)];
+  });
+  const before = snapshot();
+  for (const file of ['workspace/PROJECT', 'workspace/REPOSITORIES', 'workspace/TASK', 'bot/SOUL']) {
+    put(f.source, `templates/${file}.md`, '新版の架空テンプレート\n');
+  }
+  const latest = f.publish();
+  for (const [args, expected] of [[['--check'], f.old], [[], latest], [['--rollback'], f.old], [[], latest]]) {
+    const result = f.runNode(f.updater(args));
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(f.head(), expected);
+    assert.deepEqual(snapshot(), before);
+  }
+});
+
 test('確認はチェックアウトせず、更新と再実行は正確な差分を表示する', (t) => {
   const f = fixture(t);
   put(f.source, 'templates/bot/SOUL.md', '改訂版\n');
