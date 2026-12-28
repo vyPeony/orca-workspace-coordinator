@@ -93,8 +93,9 @@ Copilot の利用可否は契約・組織ポリシーも確認する。[8]
 
 ## 待機と停止の根拠（1.4.322）
 
-Linux 配布版の help で worker-stop と send の指定方法を確認した。以下は同版の固定ソースに基づく。Windows での動作は未実測。
+Linux 配布版の help で worker-stop と send の指定方法を確認した。以下は同版の固定ソースに基づく。Windows での待機と本依頼の送信は[実機確認済み](validation-results.md)。停止と再作成は未実測。
 
 - [起動と停止](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/cli/specs/orchestration-worker-specs.ts) では起動時に Task か指示が必要。待機だけの指示でも初回推論は発生する。[即時送信](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/cli/specs/orchestration-send-spec.ts) は処理中や完了済みの相手への送信を拒否できる。
 - [実行時の観測](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/workers/launch/worker-runtime.ts) の admitted は実行経路が報告した選択値。プロバイダー内部での固定は証明しない。
 - [停止確定](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-stop.ts) と [端末解放](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/db/worker-terminal/worker-terminal-release.ts) を再照会する。停止要求の受理だけでは再作成しない。
+- 「Worker stopped without reporting」は、完了報告を送らずにターンを終えたときの[通知](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-wording.ts#L13-L18)。[休止の記録](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/workers/turn-stops/worker-presence-report.ts#L127-L143)では resting になり得る。プロセス終了の通知は別にある。

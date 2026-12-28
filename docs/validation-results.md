@@ -272,4 +272,16 @@ Ubuntu で同版の保存済み応答を加工し、両メンバーの repoId �
 
 Linux 版 Orca 1.4.322 の CLI help と [固定ソース](research.md) で操作を確認した。模擬応答と試験 Git で、共通ルートだけが既知エラーの場合の待機許容、実行時不一致、停止確認、同一 Task での再作成 1 回、再不一致後の停止・保留、確認済み Dispatch の受入と復元を検査した。起動情報不足、所有権不一致、停止不明では本依頼を許可しない。
 
-実際の待機・停止・追送・再作成は未検証。過去の一括受入試験は待機照合の導入前であり、現在の手順の承認回数は未測定。
+### Windows 11 での待機から受入まで（配布版 `4d1e077`）
+
+| prepare の対象 | 終了コード | ready | standby | 実機結果 |
+|---|---|---|---|---|
+| X（Client、Server） | 1 | 返却なし | 返却なし | 子の selector_not_found でモデル照会前に中止。タスク追加なし |
+| Y（Client） | 0 | false | true | 共通ルートは resource_server_mismatch、子は掲載。未割当の確認待ちで保持 |
+| 単体 Client | 0 | true | true | 待機起動から受入まで成功 |
+
+単体では要求・起動時の実効値・実行時設定がすべて GPT-6 Luna / Low と一致。待機応答直後に「Worker stopped without reporting」と表示されたが、照会時は ready で `check-worker` は終了 0、proceed。同じ Worker に本依頼を送り、ブランチを照合した。[固定ソース](research.md) の待機ターン終了時の挙動と整合する。
+
+SQLite は版 5、割当・報告各 1 件、accepted。画面の自動更新と復元後の全 8 テーブルの一致を確認。Git 変更なし、閲覧終了。専用 Bot 1 件、追加 Worker は上限 2 件中 1 件、未完了 Worker なし。人間の追加操作・承認は 0 回。Bot が別件 Y の waiting を未完了の割当と解釈して中断したため、検証担当 AI が 1 回補足した。
+
+初回一致のため stop・replace・hold は実機未検証。Y での待機起動、指示書修正後の補足なしでの進行、プロバイダー内部のモデル固定も未確認。
