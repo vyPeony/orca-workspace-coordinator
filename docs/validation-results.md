@@ -331,3 +331,11 @@ Y の試験用コピーで別の読み取り専用案件を準備した。指示
 共通ルートの候補照会は失敗のまま、子の Client は LISTED。待機起動後に proceed を確認し、Worker 1 件で作業ブランチの参照先と HEAD が一致した。作業ツリーは変更なし。最初の完了通知は Task ID 不足で拒否された。同じ Worker が Task ID と Dispatch ID を含めて正式に報告し、Bot は追加の指示なしで受け入れた。SQLite は completed、版 5、割当 1 件。元の配置確認案件は版 1 のまま。復元前後の整合性検査と全 8 テーブルの照合に合格した。
 
 この結果に基づき報告例に両方の ID を明記した。初回からこの書式を使う指示書自体は実機未確認。Y は単一メンバーの試験であり、複数メンバーの X や共通ルートの候補照会の合格には含めない。
+
+受入後の Worker は succeeded、端末解放済み。要求・実効・実行時の設定は GPT-6 Luna / Low で一致し、専用 Bot の SOUL.md も試験前と同じだった。
+
+### Windows 11 での識別子とパスの切り分け（Orca 1.4.322）
+
+X の Server の作業場所は Git のトップレベルと一致し、親も X の共通ルートと一致した。共通ルートの worktree show が返す Server のメンバー情報には memberId があったが、子の worktreeId や address はなかった。memberId は作業場所のセレクターに転用していない。
+
+X と Y の共通ルートを、Orca が返した ID と確認済みパスの各 2 通りで agent models に指定した。4 通りとも resource_server_mismatch だった。X の子の selector_not_found とは別の失敗であり、ID とパスの切り替えでは解消しない。登録は変更せず、X の Worker は起動していない。
