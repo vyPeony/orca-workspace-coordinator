@@ -1,3 +1,4 @@
+import { registrations } from '../dist/workspace.mjs';
 import { hasPlacements, hasContext, historyQuery, selectionWarning } from '../dist/worker-record.mjs';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
@@ -25,7 +26,8 @@ function snapshot(db,params) {
       if (saved) task.placement={root:saved.root,diagnosis:saved.diagnosis,
         members:saved.members.map(({source,checkout,branch,head})=>({source,checkout,branch,head}))};
     }
-    const repos=db.prepare("SELECT product,path FROM repos WHERE ?='' OR product=? ORDER BY product,path").all(product,product);
+    const repos=db.prepare(`SELECT product,path,selector IS NULL AS folderOnly FROM ${registrations(db)}
+      WHERE ?='' OR product=? ORDER BY product,path`).all(product,product);
     return {products,counts,total,tasks,repos};
   } finally { db.exec('ROLLBACK'); }
 }

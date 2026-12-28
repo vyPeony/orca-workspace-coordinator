@@ -8,7 +8,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { change, number, requireInput, schema } from '../dist/workspace.mjs';
+import { change, number, requireInput, schema, folderSources, registrations } from '../dist/workspace.mjs';
 
 import { contextTable, extractWorker, record, hasContext, historyQuery, selectionWarning, verifyCompletion,
   placementTable, hasPlacements, completionId } from '../dist/worker-record.mjs';
@@ -90,58 +90,89 @@ function invoke(executable,args) {
   requireInput(!r.error && Number.isInteger(r.status));
   return {exit:r.status,reply:JSON.parse(r.stdout.replace(/^\uFEFF/,''))};
 }
-function query(executable,args) {
+function query(executable,args,optional=false) {
   const {exit,reply}=invoke(executable,args);
+  if (optional && exit===1 && reply?.ok===false && reply.error?.code==='selector_not_found' && reply.result==null) return null;
   requireInput(exit===0);
   requireInput(record(reply).ok===true);
   return record(reply.result);
 }
-function identify(executable,repo,folder=false) {
+function identify(executable,repo,folder=false,optional=false) {
   function lookup(selector) {
-    const wt=record(query(executable,['worktree','show','--worktree',selector]).worktree);
+    const result=query(executable,['worktree','show','--worktree',selector],optional && selector.startsWith('path:'));
+    if (!result) return null;
+    const wt=record(result.worktree);
     const address=record(wt.address);
     requireInput(wt.isBare===false && wt.isArchived===false && address.environment==='local' &&
       (wt.hostId==null || wt.hostId==='local') && isAbsolute(wt.path) && resolve(wt.path)===repo &&
-      typeof wt.repoId==='string' && /^[a-z0-9][a-z0-9._:@+-]{0,255}$/i.test(wt.repoId) &&
+      validRepo(wt.repoId) &&
       typeof address.worktree==='string' && (folder
         ? typeof wt.id==='string' && wt.id.length && address.worktree==='id:'+wt.id &&
           wt.hostId==='local' && isAbsolute(wt.taskFolderRoot) && resolve(wt.taskFolderRoot)===repo && Array.isArray(wt.taskFolderMembers)
         : /^identity:wt2:local:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*$/.test(address.worktree)));
     return wt;
   }
-  const wt=lookup('path:'+repo), again=lookup(wt.address.worktree);
+  const wt=lookup('path:'+repo);
+  if (!wt) return null;
+  const again=lookup(wt.address.worktree);
   requireInput(wt.id===again.id && wt.repoId===again.repoId && wt.workspaceId===again.workspaceId &&
     wt.address.worktree===again.address.worktree && (!folder ||
       JSON.stringify(wt.taskFolderMembers)===JSON.stringify(again.taskFolderMembers)));
   return wt;
 }
+function validRepo(id) {
+  return typeof id==='string' && /^[a-z0-9][a-z0-9._:@+-]{0,255}$/i.test(id);
+}
+
+class CheckFailure extends Error {}
+function checkStage(stage,check) {
+  try { return check(); }
+  catch (error) {
+    if (error instanceof CheckFailure || (error.errcode & 255)===5) throw error;
+    throw new CheckFailure(stage);
+  }
+}
 function registration(db,product,source) {
-  const rows=db.prepare('SELECT * FROM repos WHERE product=? AND path=?').all(product,source);
+  const rows=db.prepare(`SELECT * FROM ${registrations(db)} WHERE product=? AND path=?`).all(product,source);
   requireInput(rows.length===1);
   return rows[0];
 }
 
-function folderChildren(exe,root,target,sources,repos) {
+function folderChildren(exe,root,target,sources,repos,directCount=sources.length) {
   const members=target.taskFolderMembers;
   requireInput(members.length===sources.length && new Set(sources).size===sources.length);
-  const children=sources.map((source,i)=>{
+  const children=sources.map((source,i)=>checkStage('メンバー構成 '+(i+1),()=>{
     const matches=members.filter(m=>m.kind==='git' && isAbsolute(m.sourcePath) && resolve(m.sourcePath)===source);
     requireInput(matches.length===1);
-    const {checkoutPath:checkout,repoId}=matches[0];
-    requireInput(!repos || repos[i].repo===repoId);
-    requireInput(isAbsolute(checkout) && realpathSync.native(checkout)===resolve(checkout) &&
-      !outside(root,checkout) && resolve(checkout)!==root);
-    const wt=identify(exe,resolve(checkout));
-    requireInput(wt.hostId==='local' && wt.repoId===repoId);
+    const {checkoutPath,repoId,gitdirPath}=matches[0];
+    const checkout=resolve(checkoutPath);
+    requireInput(isAbsolute(checkoutPath) && realpathSync.native(checkout)===checkout &&
+      !outside(root,checkout) && checkout!==root);
+    const saved=repos?.[i];
+    requireInput(repoId==null || (validRepo(repoId) && (!saved?.repo || saved.repo===repoId)));
+    if (saved?.checkout) requireInput(saved.workspace===target.address.worktree && saved.checkout===checkout);
+    if (!repos || repoId==null || saved?.checkout) {
+      checkStage('Git 双方向リンク '+(i+1),()=>verifyLinkedGit(source,checkout,gitdirPath));
+    }
+    const optional=i>=directCount || Boolean(saved?.checkout);
+    const wt=checkStage('子の照会 '+(i+1),()=>identify(exe,checkout,false,optional));
+    if (!wt) {
+      if (repos) throw new CheckFailure('子の照会 '+(i+1)+'（selector_not_found、モデル照会前に停止）');
+      return {path:checkout,repoId:repoId??null};
+    }
+    requireInput(wt.hostId==='local' && (repoId==null || wt.repoId===repoId) &&
+      (!saved?.repo || wt.repoId===saved.repo));
     return wt;
-  });
-  requireInput(new Set(children.map(w=>w.address.worktree)).size===children.length &&
-    new Set(children.map(w=>w.repoId)).size===children.length);
+  }));
+  const ids=children.map(w=>w.repoId).filter(Boolean);
+  const selectors=children.map(w=>w.address?.worktree).filter(Boolean);
+  requireInput(new Set(children.map(w=>resolve(w.path))).size===children.length &&
+    new Set(selectors).size===selectors.length && new Set(ids).size===ids.length);
   return children;
 }
 
 // 元の Git が単独で照会できない場合は、Git 自身のリンクも双方向で確認する。
-function verifyLinkedGit(source,checkout) {
+function verifyLinkedGit(source,checkout,gitdirPath) {
   const marker=join(checkout,'.git');
   function line(file) {
     const stat=lstatSync(file);
@@ -151,6 +182,7 @@ function verifyLinkedGit(source,checkout) {
   const link=line(marker);
   requireInput(link.startsWith('gitdir: '));
   const gitdir=realpathSync.native(resolve(checkout,link.slice(8)));
+  if (gitdirPath!=null) requireInput(isAbsolute(gitdirPath) && resolve(gitdirPath)===gitdir);
   const original=join(source,'.git');
   requireInput(dirname(gitdir)===join(original,'worktrees') &&
     realpathSync.native(resolve(gitdir,line(join(gitdir,'commondir'))))===original &&
@@ -171,7 +203,8 @@ async function locate(path,product,exe,root,sources) {
       return {...config,repos:paths.map(source=>registration(db,product,source))};
     } finally {db.close();}
   });
-  requireInput(new Set(repos.map(r=>r.repo)).size===paths.length);
+  const ids=repos.map(r=>r.repo).filter(Boolean);
+  requireInput(new Set(ids).size===ids.length && (multi || !repos[0].checkout));
   const target=identify(exe,root,multi);
   requireInput(target.hostId==='local');
   let children;
@@ -210,7 +243,7 @@ function confirmRegistration(db,product,{repos,model}) {
   requireInput(db.prepare('SELECT model FROM products WHERE product=?').get(product)?.model===model);
   for(const r of repos) {
     const row=registration(db,product,r.path);
-    requireInput(row.selector===r.selector && row.repo===r.repo && row.workspace===r.workspace);
+    requireInput(row.selector===r.selector && row.repo===r.repo && row.workspace===r.workspace && (row.checkout??null)===(r.checkout??null));
   }
 }
 const operations=['setup','init','restore','dashboard','probe','targets','prepare','list','pending','show','backup',
@@ -283,24 +316,23 @@ async function main([op,product,...args]) {
     const members=split<0?[]:args.slice(split+2);
     const paths=[...direct,...members];
     requireInput(paths.length && new Set(paths).size===paths.length);
-    for (const repo of paths) {
+    paths.forEach((repo,i)=>checkStage('元 Git のパス '+(i+1),()=>{
       requireInput(isAbsolute(repo) && realpathSync.native(repo)===repo && outside(home,repo) && outside(repo,home) &&
         outside(distribution,repo) && outside(repo,distribution) && lstatSync(join(repo,'.git')).isDirectory());
-    }
+    }));
     if (op==='register') {
-      let children;
+      let children,target;
       if (split>=0) {
-        requireInput(split>0 && members.length && isAbsolute(folder) && realpathSync.native(folder)===folder);
-        children=folderChildren(args[0],folder,identify(args[0],folder,true),paths);
+        checkStage('共通ルートのパス',()=>requireInput(split>0 && members.length && isAbsolute(folder) && realpathSync.native(folder)===folder));
+        target=checkStage('共通ルートの照会',()=>identify(args[0],folder,true));
+        children=checkStage('メンバー全体の照合',()=>folderChildren(args[0],folder,target,paths,null,direct.length));
       }
       for (const [i,repo] of paths.entries()) {
         const child=children?.[i];
-        const wt=i<direct.length?identify(args[0],repo):child;
-        if (child) {
-          requireInput(wt.repoId===child.repoId);
-          verifyLinkedGit(repo,child.path);
-        }
-        imports.push([repo,wt.repoId,wt.workspaceId??'未確認',wt.address.worktree]);
+        const wt=i<direct.length?checkStage('単体 Git の照会 '+(i+1),()=>identify(args[0],repo)):child;
+        if (child && wt.repoId!==child.repoId) throw new CheckFailure('単体と子の照合 '+(i+1));
+        imports.push(wt.address ? [repo,wt.repoId,wt.workspaceId??'未確認',wt.address.worktree]
+          : [repo,wt.repoId,target.address.worktree,null,wt.path]);
       }
     }
   }
@@ -375,8 +407,11 @@ async function main([op,product,...args]) {
             WHERE product=? AND status IN ('active','waiting') ORDER BY updated DESC,id DESC`).all(product);
           return {product,tasks};
         }
-        if (op==='targets') return {...config,paths:db.prepare('SELECT path FROM repos WHERE product=? ORDER BY path').all(product).map(r=>r.path)};
-        if (op==='list') return { ...config,repos:db.prepare('SELECT * FROM repos WHERE product=?').all(product),
+        if (op==='targets') {
+          const rows=db.prepare(`SELECT path,selector FROM ${registrations(db)} WHERE product=? ORDER BY path`).all(product);
+          return {...config,paths:rows.map(r=>r.path),folderOnly:rows.filter(r=>r.selector===null).map(r=>r.path)};
+        }
+        if (op==='list') return { ...config,repos:db.prepare(`SELECT * FROM ${registrations(db)} WHERE product=?`).all(product),
           tasks:db.prepare('SELECT * FROM tasks WHERE product=? ORDER BY updated DESC').all(product) };
         const task=db.prepare('SELECT * FROM tasks WHERE product=? AND id=?').get(product,number(args[0]));
         requireInput(task);
@@ -387,7 +422,8 @@ async function main([op,product,...args]) {
       if (op==='backup') { requireInput(!product); return {backup:backup(db,true)}; }
       requireInput(product);
       backup(db,false);
-      if (imports.length>1 || (capture && !hasContext(db)) || (preparation && !hasPlacements(db))) backup(db,true);
+      const needsFolderSources=imports.some(row=>row[3]===null);
+      if (imports.length>1 || needsFolderSources || (capture && !hasContext(db)) || (preparation && !hasPlacements(db))) backup(db,true);
       db.exec('BEGIN IMMEDIATE');
       let result;
       if (preparation) {
@@ -422,18 +458,27 @@ async function main([op,product,...args]) {
           result.status='waiting';
         }
       } else if (imports.length) {
-        const existing=db.prepare('SELECT 1 FROM repos WHERE product=? AND path=?');
-        result=imports.map(row=>{
-          requireInput(!existing.get(product,row[0]));
-          return change(db,'repo',product,row);
-        });
-      } else result=change(db,op,product,args);
+        if (needsFolderSources) db.exec(folderSources);
+        const existing=db.prepare(`SELECT 1 FROM ${registrations(db)} WHERE product=? AND path=?`);
+        result=imports.map(row=>checkStage('SQLite 登録・重複確認',()=>{
+          const [source,repo,folder,selector,checkout]=row;
+          requireInput(!existing.get(product,source));
+          if (selector!==null) return change(db,'repo',product,row);
+          db.prepare('INSERT INTO folder_sources VALUES (?,?,?,?,?)').run(product,source,folder,checkout,repo);
+          return {product,folderOnly:true};
+        }));
+      } else {
+        if (op==='repo') requireInput(!db.prepare(`SELECT 1 FROM ${registrations(db)} WHERE product=? AND path=?`).get(product,args[0]));
+        result=change(db,op,product,args);
+      }
       db.exec('COMMIT');
       return result;
     } finally { db.close(); }
   });
 }
 function failure(error,op) {
+  if (error instanceof CheckFailure) return '照合中止（'+error.message+'）。'+
+    (op==='register'?'単体照会できない Git は --members の指定を確認してください。':'起動せず対象を確認してください。');
   if (error.message==='OWC_PRODUCT') return '担当製品と操作を確認してください。Git 名ではなく OWC_PRODUCT の製品名を使ってください。';
   if (error.message.startsWith('別の更新または初期化')) return error.message;
   if (!operations.includes(op)) return '操作名を確認してください。使用可能な操作は '+operations.join(', ')+' です。';

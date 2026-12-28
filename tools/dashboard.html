@@ -72,7 +72,7 @@ function render(data){
  if(!data.tasks.length)tasks.append(el('p','該当するタスクはありません'));
  $('#count').textContent=data.total+' 件中 '+(data.tasks.length?offset+1:0)+'–'+(offset+data.tasks.length)+' 件';
  $('#prev').disabled=!offset;$('#next').disabled=offset+30>=data.total;
- $('#repos').replaceChildren(...data.repos.map(r=>el('p',r.product+'　'+r.path)));
+ $('#repos').replaceChildren(...data.repos.map(r=>el('p',r.product+'　'+r.path+(r.folderOnly?'（フォルダ限定・子の照会不可）':''))));
  if(!data.repos.length)$('#repos').append(el('p','登録はありません'));
 }
 async function poll(){

@@ -251,7 +251,9 @@ const addresses=['identity:wt2:local:a','identity:wt2:local:b','identity:wt2:loc
 const paths=[...sources,...children,folder];
 const i=selector.startsWith('path:')?paths.indexOf(selector.slice(5)):addresses.indexOf(selector);
 function out(value){console.log(JSON.stringify(value))}
-if(process.env.MEMBER_ONLY && i===1){
+if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
+  out({ok:false,error:{code:process.env.CHILD_ERROR||'selector_not_found'}});process.exitCode=1;
+}else if(process.env.MEMBER_ONLY && i===1){
   out({ok:false,error:{code:'selector_not_found'}});process.exitCode=1;
 }else if(group==='worktree' && cmd==='show' && flag==='--worktree' && i>=0){
   const wt={branch:process.env.BRANCH||'refs/heads/trial',head:'a'.repeat(40),id:i===4?'folder':'w'+i,repoId:'repo'+i%2,path:paths[i],hostId:'local',isBare:false,isArchived:false,
@@ -259,6 +261,10 @@ if(process.env.MEMBER_ONLY && i===1){
   if(i===4){
     wt.taskFolderRoot=folder;
     wt.taskFolderMembers=sources.map((sourcePath,j)=>({kind:'git',repoId:'repo'+j,sourcePath,checkoutPath:children[j]}));
+    if(process.env.WINDOWS_CASE) {
+      for(const m of wt.taskFolderMembers) delete m.repoId;
+      if(process.env.BAD_DIR)wt.taskFolderMembers[1].gitdirPath=folder;
+    }
     if(process.env.WRONG_MEMBER)wt.taskFolderMembers[1].repoId='other';
     if(process.env.SWAP)wt.taskFolderMembers.reverse();
     if(process.env.EXTRA)wt.taskFolderMembers.push({kind:'git',sourcePath:folder});
@@ -303,6 +309,38 @@ if(process.env.MEMBER_ONLY && i===1){
     delete env[key];
   }
   assert.deepEqual(ok('list','Atlas').repos,[]);
+  // Windows 1.4.322 は両方の repoId を省略し、Server の子も直接照会できない。
+  env.WINDOWS_CASE='1';
+  ok('product','Beacon','vendor/model');
+  const windows=[...mixed];
+  windows[1]='Beacon';
+  env.CHILD_ERROR='selector_ambiguous';
+  const ambiguous=exec(...windows);
+  assert.equal(ambiguous.status,1);
+  assert.match(ambiguous.stderr,/子の照会 2/);
+  assert.ok(!ambiguous.stderr.includes(root));
+  delete env.CHILD_ERROR;
+  env.BAD_DIR='1';
+  assert.match(exec(...windows).stderr,/Git 双方向リンク 2/);
+  delete env.BAD_DIR;
+  assert.deepEqual(ok('targets','Beacon').paths,[]);
+  assert.equal(ok(...windows)[1].folderOnly,true);
+  const targets=ok('targets','Beacon');
+  assert.deepEqual(targets.paths,sources);
+  assert.deepEqual(targets.folderOnly,[sources[1]]);
+  const only=ok('list','Beacon').repos.find(r=>r.path===sources[1]);
+  assert.equal(only.repo,null);
+  assert.equal(only.selector,null);
+  assert.equal(only.checkout,children[1]);
+  const unavailable=exec('prepare','Beacon',exe,'codex','low','案件','範囲','条件',folder,...sources);
+  assert.equal(unavailable.status,1);
+  assert.match(unavailable.stderr,/selector_not_found/);
+  assert.deepEqual(ok('pending','Beacon').tasks,[]);
+  reject('probe','Beacon',exe,'codex','low',folder,...sources);
+  reject('prepare','Beacon',exe,'codex','low','単体不可','範囲','条件',sources[1]);
+  assert.ok(!existsSync(calls));
+  reject('repo','Beacon',sources[1],'r','w','s');
+  delete env.WINDOWS_CASE;
   env.SWAP='1';
   ok(...mixed);
   delete env.SWAP;
@@ -348,6 +386,11 @@ if(process.env.MEMBER_ONLY && i===1){
   const restored=join(root,'Restored');
   ok('restore',ok('backup').backup,restored);
   env.OWC_HOME=restored;
+  assert.deepEqual(ok('targets','Beacon'),targets);
+  env.WINDOWS_CASE=env.RESOLVED='1';
+  assert.deepEqual(ok('probe','Beacon',exe,'codex','low',folder,...sources),{common:'LISTED',members:['LISTED','LISTED']});
+  delete env.WINDOWS_CASE;
+  delete env.RESOLVED;
   const done=ok('show','Atlas','3');
   assert.equal(done.status,'completed');
   assert.deepEqual(done.placement.members.map(m=>m.checkout),children);

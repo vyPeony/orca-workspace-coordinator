@@ -96,3 +96,16 @@ export function change(db:DB, operation:string, product:string, args:string[]) {
     .run(status,next,result,evidence,now,product,id,revision).changes === 1);
   return {id,revision:revision+1,status};
 }
+
+// 子の識別情報が得られない Git だけを、確認できたフォルダと実パスで管理する。
+export const folderSources = `CREATE TABLE IF NOT EXISTS folder_sources(
+  product TEXT NOT NULL REFERENCES products, path TEXT NOT NULL, folder TEXT NOT NULL,
+  checkout TEXT NOT NULL, repo TEXT, PRIMARY KEY(product,path), UNIQUE(product,checkout)
+) STRICT;`;
+
+export function registrations(db:Pick<DB,'prepare'>) {
+  return db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='folder_sources'").get()
+    ? `(SELECT *, NULL AS checkout FROM repos UNION ALL
+        SELECT product,path,repo,folder AS workspace,NULL AS selector,checkout FROM folder_sources)`
+    : 'repos';
+}
