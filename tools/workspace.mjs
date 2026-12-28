@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { change, number, requireInput, schema, folderSources, registrations } from '../dist/workspace.mjs';
@@ -78,9 +79,16 @@ async function retry(fn) {
     }
   }
 }
+// 区切りの表記だけを揃え、リンク経由で別の場所を指す入力は許可しない。
+function localPath(value) {
+  requireInput(isAbsolute(value) && (process.platform!=='win32' || /^[a-z]:[\\/]/i.test(value)));
+  const path=resolve(value);
+  requireInput(realpathSync.native(value)===path);
+  return path;
+}
 function invoke(executable,args) {
-  requireInput(isAbsolute(executable) && realpathSync.native(executable)===executable &&
-    (process.platform==='win32'?/^orca\.exe$/i:/^orca(-ide)?$/).test(basename(executable)));
+  executable=localPath(executable);
+  requireInput((process.platform==='win32'?/^orca\.exe$/i:/^orca(-ide)?$/).test(basename(executable)));
   const env={...process.env};
   delete env.ORCA_PAIRING_CODE;
   delete env.ORCA_ENVIRONMENT;
@@ -103,13 +111,14 @@ function identify(executable,repo,folder=false,optional=false) {
     if (!result) return null;
     const wt=record(result.worktree);
     const address=record(wt.address);
+    const byId=wt.hostId==='local' && typeof wt.id==='string' && wt.id.length>0 && address.worktree==='id:'+wt.id;
+    const byIdentity=typeof address.worktree==='string' && /^identity:wt2:local:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*$/.test(address.worktree);
     requireInput(wt.isBare===false && wt.isArchived===false && address.environment==='local' &&
       (wt.hostId==null || wt.hostId==='local') && isAbsolute(wt.path) && resolve(wt.path)===repo &&
-      validRepo(wt.repoId) &&
-      typeof address.worktree==='string' && (folder
-        ? typeof wt.id==='string' && wt.id.length && address.worktree==='id:'+wt.id &&
-          wt.hostId==='local' && isAbsolute(wt.taskFolderRoot) && resolve(wt.taskFolderRoot)===repo && Array.isArray(wt.taskFolderMembers)
-        : /^identity:wt2:local:[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)*$/.test(address.worktree)));
+      validRepo(wt.repoId) && (byId || byIdentity));
+    if (folder) requireInput(wt.hostId==='local' && typeof wt.id==='string' && wt.id.length && isAbsolute(wt.taskFolderRoot) &&
+      resolve(wt.taskFolderRoot)===repo && Array.isArray(wt.taskFolderMembers));
+    else requireInput(wt.taskFolderRoot==null && wt.taskFolderMembers==null);
     return wt;
   }
   const wt=lookup('path:'+repo);
@@ -117,7 +126,7 @@ function identify(executable,repo,folder=false,optional=false) {
   const again=lookup(wt.address.worktree);
   requireInput(wt.id===again.id && wt.repoId===again.repoId && wt.workspaceId===again.workspaceId &&
     wt.address.worktree===again.address.worktree && (!folder ||
-      JSON.stringify(wt.taskFolderMembers)===JSON.stringify(again.taskFolderMembers)));
+      isDeepStrictEqual(new Set(wt.taskFolderMembers),new Set(again.taskFolderMembers))));
   return wt;
 }
 function validRepo(id) {
@@ -145,9 +154,8 @@ function folderChildren(exe,root,target,sources,repos,directCount=sources.length
     const matches=members.filter(m=>m.kind==='git' && isAbsolute(m.sourcePath) && resolve(m.sourcePath)===source);
     requireInput(matches.length===1);
     const {checkoutPath,repoId,gitdirPath}=matches[0];
-    const checkout=resolve(checkoutPath);
-    requireInput(isAbsolute(checkoutPath) && realpathSync.native(checkout)===checkout &&
-      !outside(root,checkout) && checkout!==root);
+    const checkout=localPath(checkoutPath);
+    requireInput(!outside(root,checkout) && checkout!==root);
     const saved=repos?.[i];
     requireInput(repoId==null || (validRepo(repoId) && (!saved?.repo || saved.repo===repoId)));
     if (saved?.checkout) requireInput(saved.workspace===target.address.worktree && saved.checkout===checkout);
@@ -190,10 +198,11 @@ function verifyLinkedGit(source,checkout,gitdirPath) {
 }
 
 async function locate(path,product,exe,root,sources) {
+  root=localPath(root);
+  sources=sources.map(localPath);
   const multi=sources.length>0;
   const paths=multi?sources:[root];
   requireInput(new Set(paths).size===paths.length);
-  for (const dir of [root,...sources]) requireInput(isAbsolute(dir) && realpathSync.native(dir)===dir);
   const {model,repos}=await retry(()=>{
     const db=open(path,true);
     try {
@@ -311,19 +320,21 @@ async function main([op,product,...args]) {
   const imports=[];
   if (op==='register' || op==='repo') {
     const split=op==='register'?args.indexOf('--members'):-1;
-    const folder=split<0?null:args[split+1];
     const direct=op==='repo'?[args[0]]:args.slice(1,split<0?undefined:split);
     const members=split<0?[]:args.slice(split+2);
-    const paths=[...direct,...members];
-    requireInput(paths.length && new Set(paths).size===paths.length);
-    paths.forEach((repo,i)=>checkStage('元 Git のパス '+(i+1),()=>{
-      requireInput(isAbsolute(repo) && realpathSync.native(repo)===repo && outside(home,repo) && outside(repo,home) &&
-        outside(distribution,repo) && outside(repo,distribution) && lstatSync(join(repo,'.git')).isDirectory());
+    const paths=[...direct,...members].map((path,i)=>checkStage('元 Git のパス '+(i+1),()=>{
+      const repo=localPath(path);
+      requireInput(outside(home,repo) && outside(repo,home) && outside(distribution,repo) &&
+        outside(repo,distribution) && lstatSync(join(repo,'.git')).isDirectory());
+      return repo;
     }));
+    requireInput(paths.length && new Set(paths).size===paths.length);
+    if (op==='repo') args[0]=paths[0];
     if (op==='register') {
       let children,target;
       if (split>=0) {
-        checkStage('共通ルートのパス',()=>requireInput(split>0 && members.length && isAbsolute(folder) && realpathSync.native(folder)===folder));
+        requireInput(split>0 && members.length);
+        const folder=checkStage('共通ルートのパス',()=>localPath(args[split+1]));
         target=checkStage('共通ルートの照会',()=>identify(args[0],folder,true));
         children=checkStage('メンバー全体の照合',()=>folderChildren(args[0],folder,target,paths,null,direct.length));
       }
@@ -360,7 +371,7 @@ async function main([op,product,...args]) {
         return hasPlacements(db)?JSON.parse(db.prepare('SELECT snapshot FROM task_placements WHERE task=?').get(number(key))?.snapshot??'null'):null;
       } finally {db.close();}
     });
-    const repo=short?saved?.root:args[5];
+    const repo=short?saved?.root:localPath(args[5]);
     requireInput(repo && (!saved || saved.root===repo));
     const location=await locate(path,product,exe,repo,saved?.multi?saved.members.map(m=>m.source):[]);
     const wt=location.target;
@@ -463,7 +474,7 @@ async function main([op,product,...args]) {
         result=imports.map(row=>checkStage('SQLite 登録・重複確認',()=>{
           const [source,repo,folder,selector,checkout]=row;
           requireInput(!existing.get(product,source));
-          if (selector!==null) return change(db,'repo',product,row);
+          if (selector!==null) return change(db,'register',product,row);
           db.prepare('INSERT INTO folder_sources VALUES (?,?,?,?,?)').run(product,source,folder,checkout,repo);
           return {product,folderOnly:true};
         }));

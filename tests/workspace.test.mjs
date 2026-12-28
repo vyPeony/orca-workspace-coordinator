@@ -249,6 +249,7 @@ const [group,cmd,flag,selector,...rest]=process.argv.slice(2);
 const sources=${JSON.stringify(sources)}, children=${JSON.stringify(children)}, folder=${JSON.stringify(folder)};
 const addresses=['identity:wt2:local:a','identity:wt2:local:b','identity:wt2:local:c','identity:wt2:local:d','id:folder'];
 const paths=[...sources,...children,folder];
+if(process.env.USE_ID)addresses[0]='id:repo0::'+sources[0];
 const i=selector.startsWith('path:')?paths.indexOf(selector.slice(5)):addresses.indexOf(selector);
 function out(value){console.log(JSON.stringify(value))}
 if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
@@ -258,6 +259,7 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
 }else if(group==='worktree' && cmd==='show' && flag==='--worktree' && i>=0){
   const wt={branch:process.env.BRANCH||'refs/heads/trial',head:'a'.repeat(40),id:i===4?'folder':'w'+i,repoId:'repo'+i%2,path:paths[i],hostId:'local',isBare:false,isArchived:false,
     address:{environment:'local',worktree:addresses[i]}};
+  if(i===0 && process.env.USE_ID)wt.id=process.env.BAD_ID?'other':'repo0::'+sources[0];
   if(i===4){
     wt.taskFolderRoot=folder;
     wt.taskFolderMembers=sources.map((sourcePath,j)=>({kind:'git',repoId:'repo'+j,sourcePath,checkoutPath:children[j]}));
@@ -266,7 +268,10 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
       if(process.env.BAD_DIR)wt.taskFolderMembers[1].gitdirPath=folder;
     }
     if(process.env.WRONG_MEMBER)wt.taskFolderMembers[1].repoId='other';
-    if(process.env.SWAP)wt.taskFolderMembers.reverse();
+    if(selector==='id:folder'){
+      if(process.env.SWAP)wt.taskFolderMembers.reverse();
+      if(process.env.CHANGED)wt.taskFolderMembers[0].checkoutPath=children[1];
+    }
     if(process.env.EXTRA)wt.taskFolderMembers.push({kind:'git',sourcePath:folder});
   }
   out({ok:true,result:{worktree:wt}});
@@ -324,7 +329,24 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
   assert.match(exec(...windows).stderr,/Git 双方向リンク 2/);
   delete env.BAD_DIR;
   assert.deepEqual(ok('targets','Beacon').paths,[]);
-  assert.equal(ok(...windows)[1].folderOnly,true);
+  // 2 件目の既存登録と競合しても、先に追加した単体 Git を残さない。
+  ok('product','Delta','vendor/model');
+  ok('repo','Delta',sources[1],'r','w','s');
+  reject('register','Delta',...windows.slice(2));
+  assert.deepEqual(ok('targets','Delta').paths,[sources[1]]);
+  reject('repo','Delta',sources[0],'r2','w2','id:repo0::'+sources[0]);
+  env.USE_ID=env.BAD_ID='1';
+  reject(...windows);
+  delete env.BAD_ID;
+  env.CHANGED='1';
+  reject(...windows);
+  delete env.CHANGED;
+  // 対象の変更は拒否し、引数の末尾区切りとメンバーの表示順だけの差は許容。
+  env.SWAP='1';
+  assert.equal(ok(...windows.slice(0,-1),sources[1]+'/')[1].folderOnly,true);
+  delete env.SWAP;
+  delete env.USE_ID;
+  assert.equal(ok('list','Beacon').repos.find(r=>r.path===sources[0]).selector,'id:repo0::'+sources[0]);
   const targets=ok('targets','Beacon');
   assert.deepEqual(targets.paths,sources);
   assert.deepEqual(targets.folderOnly,[sources[1]]);

@@ -48,8 +48,10 @@ export function change(db:DB, operation:string, product:string, args:string[]) {
     db.prepare('INSERT INTO products VALUES (?,?)').run(product,args[0]);
     return {product};
   }
-  if (operation === 'repo') {
-    requireInput(args.length === 4 && args.slice(1).every(v=>!/[\s/\\]/u.test(v)));
+  if (operation === 'repo' || operation === 'register') {
+    // Orca が返した id: には絶対パスが含まれる。手入力の repo は従来どおり制限する。
+    const verifiedId=operation==='register' && args[3]?.startsWith('id:');
+    requireInput(args.length === 4 && args.slice(1,verifiedId?3:4).every(v=>!/[\s/\\]/u.test(v)));
     db.prepare('INSERT INTO repos VALUES (?,?,?,?,?)').run(product,...args);
     return {product};
   }

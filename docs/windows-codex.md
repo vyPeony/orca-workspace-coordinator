@@ -4,21 +4,26 @@
 
 ## 追加検証の再開（Server が X のメンバー専用の場合）
 
-Windows 担当 AI は前回の製品登録済みの試験 DB を再利用する。初期化、製品の再登録、Orca への追加登録、Worker 起動、モデル候補の再照会は行わない。更新版を別領域に展開する。管理用の試験プロセスで OWC_HOME と Atlas のモデルを確認する。OWC_PRODUCT が設定済みの Bot 環境は使わない。前回の記録から Orca 実行ファイル、Client と Server の元 Git、既存 X の共通ルートを絶対パスでそれぞれ指定する。X の子や Atlas の親フォルダを共通ルートに使わない。
+Windows 担当 AI は前回の製品登録済みの試験 DB を再利用する。初期化、製品の再登録、Orca への追加登録、Worker 起動、モデル候補の再照会は行わない。更新版を別領域に展開する。管理用の試験プロセスで OWC_HOME と Atlas のモデルを確認する。OWC_PRODUCT が設定済みの Bot 環境は使わない。前回の記録から Orca 実行ファイル、Client と Server の元 Git、既存 X の共通ルートを絶対パスでそれぞれ指定する。X の子や Atlas の親フォルダを共通ルートに使わない。前回の試験 DB の親フォルダを $trialHome に設定する。Node.js 26 以上と Orca の起動状態を確認し、$orcaExe には出所を確認した配布版 CLI の orca.exe を使う。
 
 ```powershell
 $tool = '.\tools\workspace.mjs'
+if (!$trialHome -or $env:OWC_HOME -cne $trialHome -or (Test-Path Env:OWC_PRODUCT)) { throw '試験用の保存先と管理用プロセスを確認' }
+if (!$orcaExe -or !$client -or !$x -or !$server) { throw '未指定のパスあり' }
 $before = node $tool targets Atlas
 if ($LASTEXITCODE -ne 0) { throw '試験 DB を確認' }
 $config = $before | ConvertFrom-Json
 if ($config.model -ne 'gpt-6-luna' -or $config.paths.Count -ne 0) { throw '登録済みの状態を再照合' }
 node $tool register Atlas $orcaExe $client --members $x $server
-if ($LASTEXITCODE -ne 0) { throw '登録中止。targets で部分登録がないことを確認' }
+if ($LASTEXITCODE -ne 0) {
+    node $tool targets Atlas
+    throw '登録中止。部分登録の有無を記録し再試行しない'
+}
 node $tool targets Atlas
 if ($LASTEXITCODE -ne 0) { throw '登録結果を確認' }
 ```
 
-前回と同じ照会条件なら paths は元の 2 パスだけ、folderOnly は Server のみ。dashboard では Server だけに「フォルダ限定・子の照会不可」が出ること、backup と別領域への restore 後も同一であることを確認する。登録時の子パス照会で selector_not_found が出ても、メンバー専用 Git は双方向リンクの確認後に登録できる。登録失敗時は表示された照合段階と引数順の番号を記録し、名前検索や登録のやり直しはしない。結果は匿名で報告する。ここでいったん終了し、以下の追加検証手順の 3 以降は別途許可された範囲に限る。
+中断後に登録済みの場合は登録を繰り返さず、照合と復元確認だけを行う。前回と同じ照会条件なら paths は元の 2 パスだけ、folderOnly は Server のみ。dashboard では Server だけに「フォルダ限定・子の照会不可」が出ること、backup と別領域への restore 後も同一であることを確認する。登録時の子パス照会で selector_not_found が出ても、メンバー専用 Git は双方向リンクの確認後に登録できる。登録失敗時は表示された照合段階と引数順の番号を記録し、名前検索や登録のやり直しはしない。結果は匿名で報告する。ここでいったん終了し、以下の追加検証手順の 3 以降は別途許可された範囲に限る。
 
 ## 必要時の読み取り専用確認
 
