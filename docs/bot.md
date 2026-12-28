@@ -59,11 +59,13 @@ orca orchestration worker-start --run Run --task 元のTask --retry-of 停止済
 
 4. **本依頼と完了報告**　proceed のとき、作業と報告方法を一つの本文にまとめて送る。待機指示の制限は待機ターン限り。本依頼には対象、比較する二つの値の取得方法、完了条件、禁止事項を明記する。比較する値や判定を先に教えない。
 
-単体 Client の HEAD 照合なら、次を本依頼の本文として使う。
+Bot は起動応答と照合履歴から今回の Orca の Task ID と Dispatch ID を確認し、下の「対象Task」「対象Dispatch」を実値に置き換えてから本依頼を送る。SQLite の案件番号や Run ID は使わない。どちらかが不明なら送信を保留する。
+
+Client の HEAD 照合なら次を使う。Task Folder では対象メンバーの作業用 Git ルートを明示し、元の Git と取り違えない。
 
 > 待機を終了し、割り当てられた Client の Git ルートだけで作業してください。git rev-parse --verify HEAD と git rev-parse --verify refs/heads/現在のブランチ名 の結果を独立に取得し、完全なコミット ID 同士を比較してください。ブランチ名は git symbolic-ref --short HEAD で取得し、参照名全体を一引数で渡してください。git --no-optional-locks status --porcelain で変更の有無も確認してください。Git・ファイル・DB の変更と子の作成は禁止です。
 >
-> 対象、ブランチ、両方の ID、一致・不一致、変更の有無を短くまとめ、通常返信ではなく Worker 自身の端末から `orca orchestration send --type worker_done --outcome succeeded --subject HEAD照合 --body "報告本文" --environment local --json` を一度実行してください。報告本文は実測結果に置き換えてください。比較できた場合は不一致でも判定を明記して succeeded、比較できなければ failed に変えて理由を報告してください。宛先は省略し、送信結果が不明でも再送しないでください。
+> 対象、ブランチ、両方の ID、一致・不一致、変更の有無を短くまとめ、通常返信ではなく Worker 自身の端末から `orca orchestration send --type worker_done --task-id 対象Task --dispatch-id 対象Dispatch --outcome succeeded --subject HEAD照合 --body "報告本文" --environment local --json` を一度実行してください。報告本文は実測結果に置き換えてください。比較できた場合は不一致でも判定を明記して succeeded、比較できなければ failed に変えて理由を報告してください。宛先は省略し、送信結果が不明でも再送しないでください。
 
 他の依頼でも、比較対象と報告項目を完了条件に合わせ、同じ方法で正式な完了通知を求める。Bot が Worker に代わって通知を作らない。
 

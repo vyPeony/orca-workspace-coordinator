@@ -308,6 +308,8 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
   const row={type:'worker_done',id:'msg',run_id:'run',from_handle:'sender',
     payload:JSON.stringify({dispatchId:'d',taskId:'task',outcome:'succeeded'})};
   if(process.env.NOTICE==='reply')row.type='status';
+  if(process.env.NOTICE==='noTask')row.payload=JSON.stringify({dispatchId:'d',outcome:'succeeded'});
+  if(process.env.NOTICE==='noDispatch')row.payload=JSON.stringify({taskId:'task',outcome:'succeeded'});
   if(process.env.NOTICE==='failed')row.payload=JSON.stringify({dispatchId:'d',taskId:'task',outcome:'failed'});
   out({ok:true,result:{messages:process.env.NOTICE==='missing'?[]:process.env.TWICE?[row,{...row,id:'other'}]:[row]}});
 }else if(group==='agent' && cmd==='models' && flag==='--agent' && selector==='codex' &&
@@ -461,7 +463,7 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
   }
   // 通常返信・未着・失敗を受け入れず、確認待ちから同じ割当の通知を再確認する。
   const unrelated=ok('show','Atlas',String(waiting.id));
-  for(const notice of ['reply','missing','failed']){
+  for(const notice of ['reply','missing','failed','noTask','noDispatch']){
     env.NOTICE=notice;
     reject(...accept(task.id,4));
     delete env.NOTICE;
