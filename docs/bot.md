@@ -13,6 +13,8 @@
 1. **重複防止**　タスク番号が既知なら `show 製品 番号`、不明なら `pending 製品` で再開候補を調べる。pending の waiting はタスクの確認待ちを示す。別件と明確な行はそのまま残し、新規依頼を進める。同じ依頼の候補だけ show で対象、dispatches、placement.checks を照合し、同じ依頼なら既存の番号を使う。受入前は割当記録が 0 件でも Worker が動いている場合がある。対象が曖昧、起動状況が不明、または対象に未報告の割当がある場合は起動しない。`targets 製品` で登録先とモデルだけを読む。
 2. **準備**　新規に Worker を使う場合は次のコマンドを 1 回実行する。各引数は個別に引用する。単体 Git は登録済みの絶対パスを使う。既存 Task Folder は共通ルートの後ろに、許可された元の Git の絶対パスを全件並べる。対象外の Git を追加しない。
 
+既存 Task Folder の照会は Orca 本体で実行する。workspace.mjs に worktree コマンドはない。PowerShell では `$root` に指定された共通ルートの絶対パスを入れ、`& $orcaExe worktree show --worktree "path:$root" --environment local --json` を使う。位置引数は禁止。成功時は `result.worktree.taskFolderMembers` の各 Git の `sourcePath` を `targets` の `paths` と照合し、全件一致した元 Git を prepare に渡す。`checkoutPath` は作業用であり、元 Git に使わない。照合できなければ停止する。
+
 ```text
 単体 Git
 prepare Atlas Orca実行ファイル codex low 件名 許可範囲 完了条件 登録済みClientの絶対パス
