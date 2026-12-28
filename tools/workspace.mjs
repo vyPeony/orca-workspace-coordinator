@@ -1,7 +1,7 @@
 import { acquireDistributionLock } from './distribution-lock.mjs';
 import { evaluateCatalog } from '../dist/catalog.mjs';
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, lstatSync, mkdirSync, realpathSync, linkSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, lstatSync, mkdirSync, realpathSync, linkSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -121,6 +121,42 @@ function registration(db,product,source) {
   return rows[0];
 }
 
+function folderChildren(exe,root,target,sources,repos) {
+  const members=target.taskFolderMembers;
+  requireInput(members.length===sources.length && new Set(sources).size===sources.length);
+  const children=sources.map((source,i)=>{
+    const matches=members.filter(m=>m.kind==='git' && isAbsolute(m.sourcePath) && resolve(m.sourcePath)===source);
+    requireInput(matches.length===1);
+    const {checkoutPath:checkout,repoId}=matches[0];
+    requireInput(!repos || repos[i].repo===repoId);
+    requireInput(isAbsolute(checkout) && realpathSync.native(checkout)===resolve(checkout) &&
+      !outside(root,checkout) && resolve(checkout)!==root);
+    const wt=identify(exe,resolve(checkout));
+    requireInput(wt.hostId==='local' && wt.repoId===repoId);
+    return wt;
+  });
+  requireInput(new Set(children.map(w=>w.address.worktree)).size===children.length &&
+    new Set(children.map(w=>w.repoId)).size===children.length);
+  return children;
+}
+
+// 元の Git が単独で照会できない場合は、Git 自身のリンクも双方向で確認する。
+function verifyLinkedGit(source,checkout) {
+  const marker=join(checkout,'.git');
+  function line(file) {
+    const stat=lstatSync(file);
+    requireInput(stat.isFile() && stat.size<=32768);
+    return readFileSync(file,'utf8').replace(/\r?\n$/,'');
+  }
+  const link=line(marker);
+  requireInput(link.startsWith('gitdir: '));
+  const gitdir=realpathSync.native(resolve(checkout,link.slice(8)));
+  const original=join(source,'.git');
+  requireInput(dirname(gitdir)===join(original,'worktrees') &&
+    realpathSync.native(resolve(gitdir,line(join(gitdir,'commondir'))))===original &&
+    realpathSync.native(resolve(gitdir,line(join(gitdir,'gitdir'))))===marker);
+}
+
 async function locate(path,product,exe,root,sources) {
   const multi=sources.length>0;
   const paths=multi?sources:[root];
@@ -145,19 +181,7 @@ async function locate(path,product,exe,root,sources) {
       (target.workspaceId??'未確認')===r.workspace);
     children=[target];
   } else {
-    const members=target.taskFolderMembers;
-    requireInput(members.length===sources.length);
-    children=repos.map(({path:source,repo})=>{
-      const matches=members.filter(m=>m.kind==='git' && isAbsolute(m.sourcePath) && resolve(m.sourcePath)===source);
-      requireInput(matches.length===1 && matches[0].repoId===repo);
-      const checkout=matches[0].checkoutPath;
-      requireInput(isAbsolute(checkout) && realpathSync.native(checkout)===resolve(checkout) &&
-        !outside(root,checkout) && resolve(checkout)!==root);
-      const wt=identify(exe,resolve(checkout));
-      requireInput(wt.hostId==='local' && wt.repoId===repo);
-      return wt;
-    });
-    requireInput(new Set(children.map(w=>w.address.worktree)).size===children.length);
+    children=folderChildren(exe,root,target,sources,repos);
   }
   return {model,repos,target,children,multi};
 }
@@ -253,14 +277,31 @@ async function main([op,product,...args]) {
   // Orca の応答待ち中は DB を開かない。パスで照会し、返された識別子でも再照会する。
   const imports=[];
   if (op==='register' || op==='repo') {
-    const paths=op==='register'?args.slice(1):[args[0]];
-    requireInput(paths.length);
+    const split=op==='register'?args.indexOf('--members'):-1;
+    const folder=split<0?null:args[split+1];
+    const direct=op==='repo'?[args[0]]:args.slice(1,split<0?undefined:split);
+    const members=split<0?[]:args.slice(split+2);
+    const paths=[...direct,...members];
+    requireInput(paths.length && new Set(paths).size===paths.length);
     for (const repo of paths) {
       requireInput(isAbsolute(repo) && realpathSync.native(repo)===repo && outside(home,repo) && outside(repo,home) &&
         outside(distribution,repo) && outside(repo,distribution) && lstatSync(join(repo,'.git')).isDirectory());
-      if (op==='repo') continue;
-      const wt=identify(args[0],repo);
-      imports.push([repo,wt.repoId,wt.workspaceId??'未確認',wt.address.worktree]);
+    }
+    if (op==='register') {
+      let children;
+      if (split>=0) {
+        requireInput(split>0 && members.length && isAbsolute(folder) && realpathSync.native(folder)===folder);
+        children=folderChildren(args[0],folder,identify(args[0],folder,true),paths);
+      }
+      for (const [i,repo] of paths.entries()) {
+        const child=children?.[i];
+        const wt=i<direct.length?identify(args[0],repo):child;
+        if (child) {
+          requireInput(wt.repoId===child.repoId);
+          verifyLinkedGit(repo,child.path);
+        }
+        imports.push([repo,wt.repoId,wt.workspaceId??'未確認',wt.address.worktree]);
+      }
     }
   }
   let capture,preparation;
@@ -380,7 +421,13 @@ async function main([op,product,...args]) {
           db.prepare("UPDATE tasks SET status='waiting' WHERE id=?").run(result.id);
           result.status='waiting';
         }
-      } else result=imports.length ? imports.map(row=>change(db,'repo',product,row)) : change(db,op,product,args);
+      } else if (imports.length) {
+        const existing=db.prepare('SELECT 1 FROM repos WHERE product=? AND path=?');
+        result=imports.map(row=>{
+          requireInput(!existing.get(product,row[0]));
+          return change(db,'repo',product,row);
+        });
+      } else result=change(db,op,product,args);
       db.exec('COMMIT');
       return result;
     } finally { db.close(); }
@@ -395,6 +442,7 @@ function failure(error,op) {
     return 'アクセスが拒否されたか、読み取り専用です。保存先と操作権限を確認し、更新前に対象の状態を再照合してください。';
   if ((error.errcode & 255)===5) return 'DB が使用中です。状態を再確認してください。';
   if (op==='accept') return '一括受入を中止しました。show で版と保存状態を確認し、対象・起動記録・完了通知・未報告の割当を照合してください。';
+  if (op==='register') return '一括登録を中止しました。単体 Git の直接照会と重複を確認してください。メンバー専用 Git は --members 共通ルート 元のGit ... で指定し、単体分と合わせて全構成を照合してください。';
   if (op==='prepare') return '準備を中止しました。pending で重複を確認し、単体 Git なら末尾は登録パス 1 個だけ、既存 Task Folder なら共通ルートと対象の元 Git を指定してください。';
   if (op==='probe') return '診断を中止しました。製品登録、作業場所、対象メンバー、Orca の応答を確認してください。';
   return '処理を中止しました。保存先、入力、重複、更新版を確認してください。';

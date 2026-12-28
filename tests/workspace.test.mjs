@@ -2,7 +2,7 @@ import test from 'node:test';
 import { selectionWarning, contextTable } from '../dist/worker-record.mjs';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { spawnSync,spawn } from 'node:child_process';
+import { spawnSync,spawn,execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync,rmSync,readdirSync,realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -251,13 +251,17 @@ const addresses=['identity:wt2:local:a','identity:wt2:local:b','identity:wt2:loc
 const paths=[...sources,...children,folder];
 const i=selector.startsWith('path:')?paths.indexOf(selector.slice(5)):addresses.indexOf(selector);
 function out(value){console.log(JSON.stringify(value))}
-if(group==='worktree' && cmd==='show' && flag==='--worktree' && i>=0){
+if(process.env.MEMBER_ONLY && i===1){
+  out({ok:false,error:{code:'selector_not_found'}});process.exitCode=1;
+}else if(group==='worktree' && cmd==='show' && flag==='--worktree' && i>=0){
   const wt={branch:process.env.BRANCH||'refs/heads/trial',head:'a'.repeat(40),id:i===4?'folder':'w'+i,repoId:'repo'+i%2,path:paths[i],hostId:'local',isBare:false,isArchived:false,
     address:{environment:'local',worktree:addresses[i]}};
   if(i===4){
     wt.taskFolderRoot=folder;
     wt.taskFolderMembers=sources.map((sourcePath,j)=>({kind:'git',repoId:'repo'+j,sourcePath,checkoutPath:children[j]}));
     if(process.env.WRONG_MEMBER)wt.taskFolderMembers[1].repoId='other';
+    if(process.env.SWAP)wt.taskFolderMembers.reverse();
+    if(process.env.EXTRA)wt.taskFolderMembers.push({kind:'git',sourcePath:folder});
   }
   out({ok:true,result:{worktree:wt}});
 }else if(group==='orchestration' && cmd==='worker-show'){
@@ -280,7 +284,32 @@ if(group==='worktree' && cmd==='show' && flag==='--worktree' && i>=0){
 }else process.exit(1);`,{mode:0o700});
   const args=['probe','Atlas',exe,'codex','low',folder];
   reject(...args,...sources);
-  ok('register','Atlas',exe,...sources);
+  // Windows の報告と同じく Server の元パスだけは直接照会できない。
+  env.MEMBER_ONLY='1';
+  const mixed=['register','Atlas',exe,sources[0],'--members',folder,sources[1]];
+  const failed=exec('register','Atlas',exe,...sources);
+  assert.equal(failed.status,1);
+  assert.match(failed.stderr,/--members/);
+  reject(...mixed); // checkout と元 Git のリンクが存在しない
+  for (const [i,path] of sources.entries()) {
+    const git=(...args)=>execFileSync('git',['-C',path,...args],{env:{...env,GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'},stdio:'pipe'});
+    git('init','-b','base');
+    git('-c','user.name=Trial','-c','user.email=trial@example.invalid','commit','--allow-empty','-m','base');
+    git('worktree','add','-b','trial',children[i]);
+  }
+  for (const key of ['WRONG_MEMBER','EXTRA']) {
+    env[key]='1';
+    reject(...mixed);
+    delete env[key];
+  }
+  assert.deepEqual(ok('list','Atlas').repos,[]);
+  env.SWAP='1';
+  ok(...mixed);
+  delete env.SWAP;
+  const registered=ok('list','Atlas').repos;
+  assert.equal(registered.find(r=>r.path===sources[0]).selector,'identity:wt2:local:a');
+  assert.equal(registered.find(r=>r.path===sources[1]).selector,'identity:wt2:local:d');
+  reject('prepare','Atlas',exe,'codex','low','単体不可','範囲','条件',sources[1]);
   reject(...args,sources[0]);
   reject(...args,sources[0],sources[0]);
   env.WRONG_MEMBER='1';
