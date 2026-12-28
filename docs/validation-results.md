@@ -339,3 +339,13 @@ Y の試験用コピーで別の読み取り専用案件を準備した。指示
 X の Server の作業場所は Git のトップレベルと一致し、親も X の共通ルートと一致した。共通ルートの worktree show が返す Server のメンバー情報には memberId があったが、子の worktreeId や address はなかった。memberId は作業場所のセレクターに転用していない。
 
 X と Y の共通ルートを、Orca が返した ID と確認済みパスの各 2 通りで agent models に指定した。4 通りとも resource_server_mismatch だった。X の子の selector_not_found とは別の失敗であり、ID とパスの切り替えでは解消しない。登録は変更せず、X の Worker は起動していない。
+
+### Windows 11 での完了報告の再検証（指示書 02fdb40）
+
+試験用コピーの初回作成時に 1 行が欠け、ハッシュ検査で起動前に停止した。別名で作り直し、担当規則の SHA-256 一致を確認した。未割当の Y を含む元の試験 DB を新しい領域に復元し、既存の専用 Bot の同じ Home チャットに新規案件を 1 回依頼した。過去の会話がない状態での再現は未確認。
+
+補足 0 回、Worker 1 件、再作成なし。Bot の画面と Worker の要求・実効・実行時の設定は Codex GPT-6 Luna / Low。Y の Client で HEAD と作業ブランチの参照先が一致した。正式な worker_done は succeeded、受入後の案件は completed、版 5、割当 1 件。Worker は終了し端末も解放された。
+
+元の配置確認案件、Git の HEAD とクリーンな状態、専用 Bot の SOUL.md は不変。試験後のバックアップを別の領域に復元し、両方の整合性検査と全 8 テーブルの行の比較に合格した。
+
+worker-show の失敗数と保存された会話だけでは完了通知の試行回数を判定できなかった。Orca 画面で今回の Worker のツール詳細を展開し、worker_done の実行が 1 回で、初回から対象の Task ID と Dispatch ID が指定され、終了コード 0 だったことを確認した。再開や追送はしていない。
