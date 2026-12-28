@@ -379,3 +379,7 @@ worker-show で要求・実効・実行時の設定はいずれも GPT-6 Luna / 
 終了済みの X の Dispatch だけを worker-read の transcript 指定で照会した。依頼本文を除くと、保存された Worker のツール実行に worker_done が 1 件あり、Task ID と Dispatch ID はともに今回の割当と一致した。終了コード 0、応答は completed。Worker の再開や追送は行っていない。
 
 返却された 8 メッセージには一部のツール入力と本文の省略警告があった。[固定版の読み取り処理](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/workers/transcripts/worker-transcript-payload.ts#L61-L92) では初回に末尾を返し、カーソルはその先の読み取り位置を示す。保存時点の省略分まで復元できるとは限らない。成功した送信は確認できたが、省略部分を含む全試行回数は未確定。
+
+### 1.4.325 の更新可否
+
+1.4.325 の[ソースタグ](research.md)を確認した時点で、公式の配布欄にはソースの圧縮ファイルだけがあった。Windows の公式更新画面では 1.4.325 が保留と表示された。通常の確認では更新なし、設定を変えない一回限りの確認では 1.4.324 が提示された。対象版と異なるため適用せず、再起動も行っていない。アプリと CLI は 1.4.322 のまま。1.4.325 での X と Y の候補照会は未実施。

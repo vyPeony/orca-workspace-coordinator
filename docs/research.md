@@ -132,7 +132,7 @@ Ubuntu の一時領域で Client と Server の Git を作り、各作業ツリ�
 
 親フォルダだけ、親と Client、さらに Server を通常フォルダまたは別ホストの Git とした 4 条件では Server の所有元は得られなかった。Server を同じホストの Git とした場合だけ所有元が一致した。Client も登録した 4 条件で Client の所有元が一致した。この試験では Orca の登録を変更していない。独立登録後の Windows での worktree show やモデル照会の成功は保証しない。
 
-## Orca 1.4.325 の公開版
+## Orca 1.4.325 のソースタグ
 
 [1.4.325](https://github.com/stablyai/orca/releases/tag/v1.4.325) の固定コミットで、上記の[登録先を引き直す処理](https://github.com/stablyai/orca/blob/baae60bf2c9fa34f072c8b6b7c4863ec8859c8cb/src/main/runtime/session-tabs/chat/model-catalog-workspace-folder.ts#L76-L82)と[回帰テスト](https://github.com/stablyai/orca/blob/baae60bf2c9fa34f072c8b6b7c4863ec8859c8cb/src/main/runtime/workspaces/folder-session-identity-selector.test.ts#L63-L91)を確認した。候補照会のクラス、ホストへの接続部分、該当テストの 3 ファイルは上記開発版と同じだった。
 
