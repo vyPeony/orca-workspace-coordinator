@@ -349,3 +349,7 @@ X と Y の共通ルートを、Orca が返した ID と確認済みパスの各
 元の配置確認案件、Git の HEAD とクリーンな状態、専用 Bot の SOUL.md は不変。試験後のバックアップを別の領域に復元し、両方の整合性検査と全 8 テーブルの行の比較に合格した。
 
 worker-show の失敗数と保存された会話だけでは完了通知の試行回数を判定できなかった。Orca 画面で今回の Worker のツール詳細を展開し、worker_done の実行が 1 回で、初回から対象の Task ID と Dispatch ID が指定され、終了コード 0 だったことを確認した。再開や追送はしていない。
+
+### X の Server の元 Git に対する限定照会
+
+Windows の既存試験領域で X の名前指定は selector_ambiguous となった。照合済みの共通ルートをパスで指定すると worktree show が成功し、Server の sourcePath を取得できた。そのパスを repo show の対象にすると repo_not_found だった。この照会では独立した repo の ID を取得できなかった。作業用 Git の selector_not_found とは照会対象が異なる。候補の全件取得や再登録はしていない。
