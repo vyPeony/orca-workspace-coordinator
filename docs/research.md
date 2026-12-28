@@ -90,3 +90,11 @@ Copilot の利用可否は契約・組織ポリシーも確認する。[8]
 [隔離試験](validation-results.md) の X と Y の両方で、共通ルートの返却 ID には元の親フォルダのパスと Workspace の接尾辞が含まれた。一方、同じ ID の `worktree show` が返す `path` は作成先の `taskFolderRoot` と一致し、元の親とは異なった。
 
 固定版では [ファイルシステム用の ID 解析](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/shared/worktree/id.ts#L116-L130) が接尾辞を除去する。[候補照会](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/session-tabs/chat/structured-session-workspace-scope.ts#L280-L317) が [ID からの行復元](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/workspaces/catalog/resolved-worktree-row.ts#L38-L67) に進むと、元の親と作成先を比較している可能性がある。内部の比較値は未観測のため原因の確定には至っていない。ID を書き換えたり元の親を代用したりしない。
+
+## 待機と停止の根拠（1.4.322）
+
+Linux 配布版の help で worker-stop と send の指定方法を確認した。以下は同版の固定ソースに基づく。Windows での動作は未実測。
+
+- [起動と停止](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/cli/specs/orchestration-worker-specs.ts) では起動時に Task か指示が必要。待機だけの指示でも初回推論は発生する。[即時送信](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/cli/specs/orchestration-send-spec.ts) は処理中や完了済みの相手への送信を拒否できる。
+- [実行時の観測](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/workers/launch/worker-runtime.ts) の admitted は実行経路が報告した選択値。プロバイダー内部での固定は証明しない。
+- [停止確定](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-stop.ts) と [端末解放](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/db/worker-terminal/worker-terminal-release.ts) を再照会する。停止要求の受理だけでは再作成しない。

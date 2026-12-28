@@ -113,3 +113,14 @@ export function completionId(reply:unknown,inbox:unknown) {
   requireInput(matches.length===1);
   return field(matches[0].id);
 }
+
+// 一致・明確な不一致・観測不足を分ける。要求値だけでは開始しない。
+export function modelDecision(d:ReturnType<typeof extractWorker>,expected:{agent:string;model:string;effort:string}) {
+  const pairs=[
+    [d.agent,expected.agent],[d.requested,expected.model],[d.requestedEffort,expected.effort],
+    [d.effectiveAgent,expected.agent],[d.effective,expected.model],[d.effectiveEffort,expected.effort],
+    [d.runtimeModel,expected.model],[d.runtimeEffort,expected.effort]
+  ];
+  if (pairs.some(([value,want])=>value && value!=='未確認' && value!==want)) return 'stop';
+  return pairs.every(([value,want])=>value && value!=='未確認' && value===want) ? 'proceed' : 'hold';
+}

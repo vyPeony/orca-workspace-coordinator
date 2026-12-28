@@ -281,7 +281,19 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
     status:'completed',dispatchedAt:process.env.START||new Date().toISOString()};
   const worker={dispatchId:selector,worktreeId:'folder',state:'succeeded',stage:'settled',
     agentTerminalHandle:'sender',startOptions:{launch:{requested,effective:requested}}};
-  out({ok:true,result:{dispatch,worker}});
+  const mode=process.env.CHECK;
+  const terminalResource={ownershipState:mode==='external'?'external':'owned',ownerDispatchId:selector,
+    originDispatchId:selector,terminalHandle:'sender',worktreeId:'folder',releaseState:'not_requested'};
+  dispatch.retryOfDispatchId=selector==='d'?'first':selector==='b'?'a':null;
+  worker.startOptions.runtime={source:mode==='unknown'?'configured':'admitted',model:mode==='wrong'?'other':'vendor/model',effort:'low'};
+  if(mode && mode!=='complete'){
+    worker.state='ready';dispatch.status='dispatched';
+    if(mode==='stopped'||mode==='stop_unknown'){
+      if (mode==='stopped')terminalResource.ownershipState=terminalResource.releaseState='released';
+      worker.state=mode;worker.stage='process_stopped';dispatch.lastFailure='stopped';dispatch.status='failed';
+    }
+  }
+  out({ok:true,result:{dispatch,worker,terminalResource}});
 }else if(group==='orchestration' && cmd==='inbox' && flag==='--run' && selector==='run'){
   const row={type:'worker_done',id:'msg',run_id:'run',from_handle:'sender',
     payload:JSON.stringify({dispatchId:'d',taskId:'task',outcome:'succeeded'})};
@@ -290,7 +302,7 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
     rest[0]==='--worktree' && rest.slice(2).join(' ')==='--environment local --json'){
   require('node:fs').appendFileSync(${JSON.stringify(calls)},rest[1]+'\\n');
   if(rest[1]==='id:folder' && !process.env.ROOT_OK){
-    out({ok:false,error:{code:'resource_server_mismatch',message:'private'}});process.exitCode=1;
+    out({ok:false,error:{code:process.env.ROOT_ERROR||'resource_server_mismatch',message:'private'}});process.exitCode=1;
   }else out({ok:true,result:{origin:'probe',agent:'codex',models:[{id:'vendor/model',efforts:[{value:'low'}]}]}});
 }else process.exit(1);`,{mode:0o700});
   const args=['probe','Atlas',exe,'codex','low',folder];
@@ -384,27 +396,58 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
   const prepare=title=>['prepare','Atlas',exe,'codex','low',title,'範囲','条件',folder,...sources];
   assert.deepEqual(ok('targets','Atlas').paths,sources);
   reject(...prepare('不足').slice(0,-1));
+  env.ROOT_ERROR='model_catalog_unavailable';
   const blocked=exec(...prepare('保留'));
+  delete env.ROOT_ERROR;
   assert.equal(blocked.status,1);
   const waiting=JSON.parse(blocked.stdout);
   assert.equal(waiting.ready,false);
   assert.ok(!('selector' in waiting));
-  const accept=id=>['accept','Atlas',String(id),'1',exe,'d','報告','受入','証拠'];
+  const accept=(id,revision=1)=>['accept','Atlas',String(id),String(revision),exe,'d','報告','受入','証拠'];
   reject(...accept(waiting.id));
   assert.equal(ok('show','Atlas','2').status,'waiting');
-  env.ROOT_OK='1';
-  assert.deepEqual(ok(...args,...sources),{common:'LISTED',members:['LISTED','LISTED']});
+
   const task=ok(...prepare('確認'));
   assert.equal(task.selector,'id:folder');
-  assert.equal(task.ready,true);
+  assert.equal(task.ready,false);
+  assert.equal(task.standby,true);
   reject(...prepare('確認'));
+  const check=(t,rev,dispatch,mode)=>{
+    env.CHECK=mode;
+    const result=ok('check-worker','Atlas',String(t.id),String(rev),exe,dispatch,'run');
+    delete env.CHECK;
+    return result.action;
+  };
+  reject(...accept(task.id));
+  assert.equal(check(task,1,'first','wrong'),'stop');
+  reject('check-worker','Atlas','3','2',exe,'other','run');
+  assert.equal(check(task,2,'first','stopped'),'replace');
+  reject('check-worker','Atlas','3','3',exe,'first','run');
+  reject('check-worker','Atlas','3','3',exe,'unrelated','run');
+  assert.equal(check(task,3,'d','match'),'proceed');
+  reject('check-worker','Atlas','3','4',exe,'d','run');
   for(const [key,value] of Object.entries({TWICE:'1',START:'2000-01-01 00:00:00',BRANCH:'other',WRONG_MEMBER:'1'})){
     env[key]=value;
-    reject(...accept(task.id));
+    reject(...accept(task.id,4));
     delete env[key];
     assert.deepEqual(ok('show','Atlas','3').dispatches,[]);
   }
-  assert.equal(ok(...accept(task.id)).revision,4);
+  assert.equal(ok(...accept(task.id,4)).revision,7);
+  env.ROOT_OK='1';
+  assert.deepEqual(ok(...args,...sources),{common:'LISTED',members:['LISTED','LISTED']});
+  const twice=ok(...prepare('再不一致'));
+  assert.equal(twice.ready,true);
+  assert.equal(check(twice,1,'a','wrong'),'stop');
+  assert.equal(check(twice,2,'a','stopped'),'replace');
+  assert.equal(check(twice,3,'b','wrong'),'stop');
+  assert.equal(check(twice,4,'b','stopped'),'hold');
+  reject('check-worker','Atlas',String(twice.id),'5',exe,'c','run');
+  for (const mode of ['unknown','external','stop_unknown']){
+    const test=ok(...prepare(mode));
+    reject('check-worker','Atlas',String(test.id),'1',exe,'a','run');
+    if(mode==='stop_unknown')assert.equal(check(test,1,mode,'wrong'),'stop');
+    assert.equal(check(test,mode==='stop_unknown'?2:1,mode,mode),'hold');
+  }
   const restored=join(root,'Restored');
   ok('restore',ok('backup').backup,restored);
   env.OWC_HOME=restored;
@@ -415,6 +458,7 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
   delete env.RESOLVED;
   const done=ok('show','Atlas','3');
   assert.equal(done.status,'completed');
+  assert.deepEqual(done.placement.checks.map(c=>c.action),['replace','proceed']);
   assert.deepEqual(done.placement.members.map(m=>m.checkout),children);
   assert.equal(done.dispatches[0].message,'msg');
   const single=ok(...prepare('単体').slice(0,8),sources[0]);
@@ -461,7 +505,7 @@ const worktree={id:'wt',hostId:'local',repoId:'client',path:${JSON.stringify(rep
 const requested={agent:'codex',model:'vendor/model',effort:'low'};
 const effective={...requested,effort:mode==='effort'?'high':'low'};
 const worker={dispatchId:'d',worktreeId:'wt',state:'succeeded',stage:'settled',agentTerminalHandle:'sender',
-  startOptions:{launch:{requested,effective}}};
+  startOptions:{launch:{requested,effective},runtime:{source:mode==='missing'?'unknown':'admitted',model:'vendor/model',effort:'low'}}};
 const dispatch={id:'d',runId:'run',taskId:'task',status:'completed',failureCount:mode==='failed'?1:0,assigneeHandle:'sender'};
 const payload={dispatchId:'d',taskId:mode==='task'?'other':'task',outcome:'succeeded'};
 const msg={id:'msg',type:'worker_done',run_id:'run',from_handle:mode==='sender'?'other':'sender',
@@ -474,7 +518,7 @@ else process.exit(1);
 console.log(JSON.stringify({ok:true,result}));`,{mode:0o700});
   ok('register','Atlas',exe,repo);
   const args=(rev,msg='msg')=>['accept','Atlas','1',rev,exe,'d','run',repo,msg,'報告','受入済み','照合記録'];
-  for(const failure of ['effort','failed','task','sender']){
+  for(const failure of ['effort','failed','task','sender','missing']){
     env.TRIAL_FAILURE=failure;
     reject(...args('1'));
   }

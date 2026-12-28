@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { change, number, requireInput, schema, folderSources, registrations } from '../dist/workspace.mjs';
 
 import { contextTable, extractWorker, record, hasContext, historyQuery, selectionWarning, verifyCompletion,
-  placementTable, hasPlacements, completionId } from '../dist/worker-record.mjs';
+  placementTable, hasPlacements, completionId, modelDecision } from '../dist/worker-record.mjs';
 
 process.umask(0o077);
 const home = process.env.OWC_HOME ?? join(homedir(), '.orca-coordinator');
@@ -232,7 +232,7 @@ function diagnose(exe,agent,effort,{model,target,children,multi}) {
   function check(wt) {
     const {exit,reply}=invoke(exe,['agent','models','--agent',agent,'--worktree',wt.address.worktree]);
     const code=reply?.error?.code;
-    if (reply?.ok===false && ['resource_server_mismatch','model_catalog_unavailable','selector_ambiguous',
+    if (exit===1 && reply?.ok===false && reply.result==null && reply.errors==null && ['resource_server_mismatch','model_catalog_unavailable','selector_ambiguous',
       'selector_not_found','agent_unconfigured'].includes(code)) return code;
     return evaluateCatalog(exit,agent,model,reply,effort);
   }
@@ -255,8 +255,42 @@ function confirmRegistration(db,product,{repos,model}) {
     requireInput(row.selector===r.selector && row.repo===r.repo && row.workspace===r.workspace && (row.checkout??null)===(r.checkout??null));
   }
 }
+function dispatchTime(dispatch) {
+  const started=dispatch?.dispatchedAt;
+  requireInput(typeof started==='string');
+  return Date.parse(started.includes('T')?started:started.replace(' ','T')+'Z');
+}
+// 副作用のある Orca 操作は Bot が行う。同じ判断を再発行しない。
+function checkLaunch(saved,data,{worker,dispatch,terminalResource}) {
+  const checks=(saved.checks ??= []);
+  const last=checks.at(-1);
+  requireInput(data.agent===saved.agent && data.requestedEffort===saved.effort);
+  const ownedHere=Boolean(worker.agentTerminalHandle) && terminalResource?.ownerDispatchId===data.dispatch &&
+    terminalResource.originDispatchId===data.dispatch && terminalResource.worktreeId===worker.worktreeId &&
+    terminalResource.terminalHandle===worker.agentTerminalHandle;
+  if (last?.action==='stop') {
+    requireInput(last.dispatch===data.dispatch && last.run===data.run && last.task===data.task);
+    const stopped=ownedHere && terminalResource.ownershipState==='released' && terminalResource.releaseState==='released' &&
+      worker.state==='stopped' && worker.stage==='process_stopped' &&
+      dispatch.status==='failed' && dispatch.lastFailure==='stopped';
+    last.stopped=stopped;
+    if (stopped) last.stoppedAt=Math.floor(Date.now()/1000)*1000;
+    last.action=stopped && checks.length===1?'replace':'hold';
+    return last.action;
+  }
+  requireInput(last ? checks.length===1 && last.action==='replace' && last.run===data.run &&
+    last.dispatch!==data.dispatch && last.task===data.task && dispatch.retryOfDispatchId===last.dispatch &&
+    dispatchTime(dispatch)>=last.stoppedAt : dispatch.retryOfDispatchId==null);
+  requireInput(dispatch.followUpOf==null);
+  const ready=ownedHere && terminalResource.ownershipState==='owned' && terminalResource.releaseState==='not_requested' &&
+    worker.startOptions.terminal==null && worker.state==='ready' && dispatch.status==='dispatched' && dispatch.failureCount===0 &&
+    worker.agentTerminalHandle===dispatch.assigneeHandle;
+  const action=ready?modelDecision(data,saved):'hold';
+  checks.push({...data,action});
+  return action;
+}
 const operations=['setup','init','restore','dashboard','probe','targets','prepare','list','pending','show','backup',
-  'product','register','repo','task','progress','complete','dispatch','capture','receipt','accept'];
+  'product','register','repo','task','progress','complete','dispatch','capture','receipt','accept','check-worker'];
 async function main([op,product,...args]) {
   requireInput(Number(process.versions.node.split('.')[0])>=26);
   const assigned=process.env.OWC_PRODUCT;
@@ -354,12 +388,15 @@ async function main([op,product,...args]) {
     const location=await locate(path,product,exe,root,sources);
     const placement=placementOf(location);
     const diagnosis=diagnose(exe,agent,effort,location);
-    preparation={location,title,scope,criteria,snapshot:{...placement,agent,effort,diagnosis}};
+    const standby=agent==='codex' && (diagnosis.ready || (location.multi &&
+      diagnosis.common==='resource_server_mismatch' && diagnosis.members.every(value=>value==='LISTED')));
+    preparation={location,title,scope,criteria,snapshot:{...placement,agent,effort,diagnosis,standby}};
   }
-  if (op==='capture' || op==='accept') {
+  const checking=op==='check-worker';
+  if (checking || op==='capture' || op==='accept') {
     const short=op==='accept' && args.length===7;
     const [key,version,exe,dispatch]=args;
-    requireInput(short || args.length===(op==='capture'?6:10));
+    requireInput(short || args.length===(checking?5:op==='capture'?6:10));
     const validId=v=>typeof v==='string' && /^[a-z0-9][a-z0-9._:@+-]{0,255}$/i.test(v);
     requireInput(validId(dispatch));
     const saved=await retry(()=>{
@@ -371,7 +408,8 @@ async function main([op,product,...args]) {
         return hasPlacements(db)?JSON.parse(db.prepare('SELECT snapshot FROM task_placements WHERE task=?').get(number(key))?.snapshot??'null'):null;
       } finally {db.close();}
     });
-    const repo=short?saved?.root:localPath(args[5]);
+    if (checking) requireInput(saved?.standby && validId(args[4]));
+    const repo=(short || checking)?saved?.root:localPath(args[5]);
     requireInput(repo && (!saved || saved.root===repo));
     const location=await locate(path,product,exe,repo,saved?.multi?saved.members.map(m=>m.source):[]);
     const wt=location.target;
@@ -380,28 +418,29 @@ async function main([op,product,...args]) {
       requireInput(current.selector===saved.selector && current.model===saved.model &&
         current.members.length===saved.members.length && current.members.every((m,i)=>{
           const old=saved.members[i];
-          return m.repo===old.repo && m.selector===old.selector && m.checkout===old.checkout && m.branch===old.branch;
+          return m.repo===old.repo && m.selector===old.selector && m.checkout===old.checkout && m.branch===old.branch && (!checking || m.head===old.head);
         }));
     }
     const reply=query(exe,['orchestration','worker-show','--dispatch',dispatch,'--full']);
-    if (saved) {
-      const started=reply.dispatch?.dispatchedAt;
-      requireInput(typeof started==='string' && Date.parse(started.includes('T')?started:started.replace(' ','T')+'Z')>=saved.preparedAt);
-    }
+    if (saved) requireInput(dispatchTime(reply.dispatch)>=saved.preparedAt);
     const run=short?reply.dispatch?.runId:args[4];
     requireInput(validId(run));
     const data=extractWorker(reply,dispatch,run,wt.id);
     requireInput(data.requested===location.model);
     let message;
     if (op==='accept') {
-      requireInput(!selectionWarning(data) && (!saved || (saved.diagnosis.ready &&
-        data.agent===saved.agent && data.requestedEffort===saved.effort)));
+      requireInput(!selectionWarning(data) && data.runtimeModel===data.requested && data.runtimeEffort===data.requestedEffort);
+      if (saved) {
+        const last=saved.checks?.at(-1);
+        requireInput(saved.standby && last?.action==='proceed' && last.dispatch===dispatch && last.run===run &&
+          last.task===data.task && modelDecision(data,saved)==='proceed');
+      }
       const inbox=query(exe,['orchestration','inbox','--run',run,'--full']);
       message=short?completionId(reply,inbox):args[6];
       requireInput(message.trim());
       verifyCompletion(reply,inbox,message);
     }
-    capture={data,location,message};
+    capture={data,location,message,saved,reply};
   }
   const reading=['list','show','pending','targets'].includes(op);
   requireInput(operations.includes(op));
@@ -434,7 +473,7 @@ async function main([op,product,...args]) {
       requireInput(product);
       backup(db,false);
       const needsFolderSources=imports.some(row=>row[3]===null);
-      if (imports.length>1 || needsFolderSources || (capture && !hasContext(db)) || (preparation && !hasPlacements(db))) backup(db,true);
+      if (imports.length>1 || needsFolderSources || (capture && !checking && !hasContext(db)) || (preparation && !hasPlacements(db))) backup(db,true);
       db.exec('BEGIN IMMEDIATE');
       let result;
       if (preparation) {
@@ -444,14 +483,33 @@ async function main([op,product,...args]) {
         requireInput(!db.prepare(`SELECT 1 FROM tasks t JOIN task_placements p ON t.id=p.task
           WHERE product=? AND title=? AND status!='completed' AND json_extract(snapshot,'$.root')=?`).get(product,title,snapshot.root));
         const {ready}=snapshot.diagnosis;
-        const next=ready?'起動照合中。再割当前に実行状況を確認':'候補照会失敗。起動を保留';
+        const next=snapshot.standby?'待機専用。実行時の照合前に作業を渡さない':'起動を保留';
         const task=change(db,'task',product,[title,scope,criteria,next]);
         db.prepare("UPDATE tasks SET status='waiting' WHERE id=?").run(task.id);
         // Orca の dispatchedAt は秒精度。準備前の古い割当を取り込まない。
         snapshot.preparedAt=Math.floor(Date.now()/1000)*1000;
         db.prepare('INSERT INTO task_placements VALUES (?,?)').run(task.id,JSON.stringify(snapshot));
-        result={...task,ready,model:snapshot.model,...(ready?{selector:snapshot.selector}:{diagnosis:snapshot.diagnosis})};
-        if (!ready) process.exitCode=1;
+        result={...task,ready,standby:snapshot.standby,model:snapshot.model,diagnosis:snapshot.diagnosis,
+          ...(snapshot.standby?{selector:snapshot.selector}:{})};
+        if (!snapshot.standby) process.exitCode=1;
+      } else if (checking) {
+        const {saved,data,location,reply}=capture;
+        confirmRegistration(db,product,location);
+        const task=number(args[0]);
+        requireInput(!db.prepare('SELECT 1 FROM dispatches WHERE task=? OR dispatch=?').get(task,data.dispatch));
+        requireInput(!db.prepare(`SELECT 1 FROM tasks t JOIN task_placements p ON t.id=p.task,
+          json_each(p.snapshot,'$.checks') c WHERE t.product=? AND t.status!='completed' AND p.task<>?
+          AND json_extract(c.value,'$.dispatch')=?`).get(product,task,data.dispatch));
+        const action=checkLaunch(saved,data,reply);
+        const next={
+          proceed:'実行時照合済み。送信状況を確認し二重送信しない',
+          stop:'設定不一致。対象の停止を確認するまで再作成禁止',
+          replace:'停止確認済み。許可枠内で一度だけ再作成可能',
+          hold:'確認待ち。作業を渡さず人に報告'
+        }[action];
+        result=change(db,'progress',product,[args[0],args[1],action==='proceed'?'active':'waiting',next]);
+        db.prepare('UPDATE task_placements SET snapshot=? WHERE task=?').run(JSON.stringify(saved),task);
+        result={...result,action,attempt:saved.checks.length};
       } else if (capture) {
         const {data:d,location,message}=capture;
         confirmRegistration(db,product,location);
@@ -497,6 +555,7 @@ function failure(error,op) {
   if (['EACCES','EPERM','EROFS','ERR_ACCESS_DENIED'].includes(error.code) || (error.errcode & 255)===8)
     return 'アクセスが拒否されたか、読み取り専用です。保存先と操作権限を確認し、更新前に対象の状態を再照合してください。';
   if ((error.errcode & 255)===5) return 'DB が使用中です。状態を再確認してください。';
+  if (op==='check-worker') return '起動照合を中止しました。作業送信・停止・再作成を行わず、対象と版を再確認してください。';
   if (op==='accept') return '一括受入を中止しました。show で版と保存状態を確認し、対象・起動記録・完了通知・未報告の割当を照合してください。';
   if (op==='register') return '一括登録を中止しました。単体 Git の直接照会と重複を確認してください。メンバー専用 Git は --members 共通ルート 元のGit ... で指定し、単体分と合わせて全構成を照合してください。';
   if (op==='prepare') return '準備を中止しました。pending で重複を確認し、単体 Git なら末尾は登録パス 1 個だけ、既存 Task Folder なら共通ルートと対象の元 Git を指定してください。';

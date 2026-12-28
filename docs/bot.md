@@ -23,11 +23,31 @@ prepare Atlas Orca実行ファイル codex low 件名 許可範囲 完了条件 
 
 例の Atlas は担当製品名に置き換える。単体では末尾のパスは targets から取得した 1 個だけ。作業用パスを創作しない。targets の folderOnly にあるパスは単体指定禁止。子の照会不可で停止した場合は割当や再試行をせず、照合段階を報告する。
 
-3. **割当**　番号と版を保持する。終了 0 で ready が true のときだけ、登録モデル・Agent・推論強度・対象と実際の依頼を照合する。候補掲載だけで実行権限やモデル固定を判断しない。承認済みの試験では次の形式で新規 Worker を 1 件だけ起動する。セレクターは準備結果の selector をそのまま使う。作業内容・禁止事項・完了報告を spec に入れる。試験指定は Bot・Worker ともに gpt-6-luna / low。通常運用で固定必須なら実行前の強制が確認できない経路を使わない。
+3. **待機起動と照合（ローカル Codex）**　終了 0 かつ standby が true の場合だけ、起動枠と許可範囲を確認する。ready は候補照会の結果。共通ルートだけが resource_server_mismatch で子がすべて合格の場合も待機起動に限り進める。未知の子、別製品、固定必須の経路、Copilot に例外を広げない。初回の推論自体を禁止する条件では起動しない。
+
+試験の Bot・Worker は GPT-6 Luna / Low。通常は製品の登録モデルと準備時の強度を使う。セレクターは prepare の返却値。新規の専用 Worker に本依頼や機密情報を渡さない。初回の指示例は「このターンは待機のみ。ファイル操作・ツール・子の作成・完了報告は禁止。待機中とだけ応答し、担当 Bot の指示を待つ」。待機は指示であり、実行を遮断する機能ではない。
 
 ```text
-orca orchestration worker-start --worktree セレクター --agent codex --model gpt-6-luna --effort low --spec 依頼 --json
+orca orchestration worker-start --worktree セレクター --agent codex --model gpt-6-luna --effort low --spec 待機指示 --environment local --full --json
+check-worker 製品 番号 版 Orca実行ファイル Dispatch Run
 ```
+
+起動成功・ready と待機の応答を確認してから、起動応答の Dispatch と Run で照合する。初回、停止後、再作成後とも直前の revision を使う。照合コマンドは判断を保存する。Orca の操作は担当 Bot が次の表に従い一度だけ行う。
+
+| action | 次の操作 |
+|---|---|
+| proceed | 待機中の同じ Dispatch にだけ、作業内容・禁止事項・完了報告の指示を送る。 |
+| stop | 本依頼は送らない。今回作成した専用 Worker で、他の作業や補助 Worker がなく、停止権限があることを確認して停止。成功応答と残留なしを確認後、同じ Dispatch で check-worker を再実行する。 |
+| replace | 初回の停止確認後のみ。残りの起動枠と Git 無変更を確認し、同じ Run・Task に新規 Worker を一度だけ作る。再度 check-worker を実行する。 |
+| hold、エラー、応答不明 | 作業送信・再作成をせず人に報告する。対象と実行状況だけを確認する。 |
+
+```text
+orca orchestration send --to dispatch:対象Dispatch --delivery immediate --subject 作業開始 --body 作業指示 --environment local --json
+orca orchestration worker-stop --dispatch 対象Dispatch --environment local --full --json
+orca orchestration worker-start --run Run --task 元のTask --retry-of 停止済みDispatch --worktree セレクター --agent codex --model gpt-6-luna --effort low --environment local --full --json
+```
+
+上の各行は順に実行しない。該当する操作だけを選ぶ。送信拒否時に通常配信へ切り替えない。停止要求の発行だけで再作成しない。OS の強制終了、端末の一括終了、既存端末の再利用、別 Task での再試行は禁止。2 件目も不一致なら停止して報告する。上限 1 件の試験では再作成できない。
 
 4. **受入**　起動応答の Dispatch を保持する。完了通知を待ち、送信元、対象、報告内容、Git、成果物を照合する。Orca の成功だけで受け入れない。担当範囲だけの Run で、今回の割当が未記録かつ完了条件をすべて満たす場合は次を使う。Run と通知番号を人間に転記させない。
 
@@ -35,4 +55,4 @@ orca orchestration worker-start --worktree セレクター --agent codex --model
 accept 製品 番号 版 Orca実行ファイル Dispatch 報告要約 受入結果 根拠
 ```
 
-5. **終了・中断**　`show 製品 番号` で結果を読み返す。利用者には結果、根拠、残件を簡潔に報告する。停止時は新規起動・追送・自動再試行を避け、元の実行状況を照合する。完了できない場合は [個別の記録手順](workspace.md) で割当と次手を残す。版の競合時は再読込し、無条件で上書きしない。権限不足なら対象の一操作だけを承認依頼し、恒久的に権限を広げない。
+5. **終了・中断**　`show 製品 番号` で結果を読み返す。利用者には結果、根拠、残件を簡潔に報告する。上記の明示的な判断以外では新規起動・追送・自動再試行を避け、元の実行状況を照合する。完了できない場合は [個別の記録手順](workspace.md) で割当と次手を残す。版の競合時は再読込し、無条件で上書きしない。権限不足なら対象の一操作だけを承認依頼し、恒久的に権限を広げない。
