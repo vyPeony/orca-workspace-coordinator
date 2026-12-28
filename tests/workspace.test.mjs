@@ -286,11 +286,20 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
     originDispatchId:selector,terminalHandle:'sender',worktreeId:'folder',releaseState:'not_requested'};
   dispatch.retryOfDispatchId=selector==='d'?'first':selector==='b'?'a':null;
   worker.startOptions.runtime={source:mode==='unknown'?'configured':'admitted',model:mode==='wrong'?'other':'vendor/model',effort:'low'};
-  if(mode && mode!=='complete'){
+  if(mode==='effort'||mode==='changed')worker.startOptions.runtime.effort='high';
+  if(mode==='missing'||mode==='incomplete')delete worker.startOptions.runtime.effort;
+  if(mode==='effective')worker.startOptions.launch.effective={...requested,model:'other'};
+  if(mode==='reused')worker.startOptions.terminal='sender';
+  if(mode==='other_task')dispatch.taskId='other';
+  if(mode && !['complete','changed','incomplete'].includes(mode)){
     worker.state='ready';dispatch.status='dispatched';
-    if(mode==='stopped'||mode==='stop_unknown'){
-      if (mode==='stopped')terminalResource.ownershipState=terminalResource.releaseState='released';
-      worker.state=mode;worker.stage='process_stopped';dispatch.lastFailure='stopped';dispatch.status='failed';
+    if(mode==='stop_unknown'){
+      worker.state='stopping';worker.stage='stop_requested';
+    }else if(['stopped','releasing','foreign'].includes(mode)){
+      terminalResource.ownershipState=terminalResource.releaseState='released';
+      if(mode==='releasing')terminalResource.releaseState='requested';
+      if(mode==='foreign')terminalResource.ownerDispatchId='different';
+      worker.state='stopped';worker.stage='process_stopped';dispatch.lastFailure='stopped';dispatch.status='failed';
     }
   }
   out({ok:true,result:{dispatch,worker,terminalResource}});
@@ -424,13 +433,26 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
   assert.equal(check(task,2,'first','stopped'),'replace');
   reject('check-worker','Atlas','3','3',exe,'first','run');
   reject('check-worker','Atlas','3','3',exe,'unrelated','run');
+  env.CHECK='other_task';
+  reject('check-worker','Atlas','3','3',exe,'d','run');
   assert.equal(check(task,3,'d','match'),'proceed');
+  // 受入前には割当記録がなくても照合済み。別件の waiting と区別できる。
+  const active=ok('show','Atlas','3');
+  assert.deepEqual(active.dispatches,[]);
+  assert.equal(active.placement.checks.at(-1).action,'proceed');
+  assert.equal(ok('pending','Atlas').tasks.find(t=>t.id===waiting.id).status,'waiting');
   reject('check-worker','Atlas','3','4',exe,'d','run');
   for(const [key,value] of Object.entries({TWICE:'1',START:'2000-01-01 00:00:00',BRANCH:'other',WRONG_MEMBER:'1'})){
     env[key]=value;
     reject(...accept(task.id,4));
     delete env[key];
     assert.deepEqual(ok('show','Atlas','3').dispatches,[]);
+  }
+  for(const mode of ['changed','incomplete']){
+    env.CHECK=mode;
+    reject(...accept(task.id,4));
+    delete env.CHECK;
+    assert.deepEqual(ok('show','Atlas','3'),active);
   }
   assert.equal(ok(...accept(task.id,4)).revision,7);
   env.ROOT_OK='1';
@@ -442,11 +464,18 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
   assert.equal(check(twice,3,'b','wrong'),'stop');
   assert.equal(check(twice,4,'b','stopped'),'hold');
   reject('check-worker','Atlas',String(twice.id),'5',exe,'c','run');
-  for (const mode of ['unknown','external','stop_unknown']){
+  for (const mode of ['unknown','external','missing','reused']){
     const test=ok(...prepare(mode));
     reject('check-worker','Atlas',String(test.id),'1',exe,'a','run');
-    if(mode==='stop_unknown')assert.equal(check(test,1,mode,'wrong'),'stop');
-    assert.equal(check(test,mode==='stop_unknown'?2:1,mode,mode),'hold');
+    assert.equal(check(test,1,mode,mode),'hold');
+    reject('check-worker','Atlas',String(test.id),'2',exe,mode,'run');
+  }
+  for(const [mismatch,mode] of [['wrong','stop_unknown'],['effort','releasing'],['effective','foreign']]){
+    const test=ok(...prepare(mode));
+    assert.equal(check(test,1,mode,mismatch),'stop');
+    assert.equal(check(test,2,mode,mode),'hold');
+    assert.equal(ok('show','Atlas',String(test.id)).placement.checks[0].stopped,false);
+    reject('check-worker','Atlas',String(test.id),'3',exe,mode,'run');
   }
   const restored=join(root,'Restored');
   ok('restore',ok('backup').backup,restored);
