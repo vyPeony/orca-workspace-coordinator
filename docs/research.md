@@ -107,3 +107,11 @@ Linux 配布版の help で worker-stop と send の指定方法を確認した�
 ## Worker の完了通知（Windows 配布版 1.4.322）
 
 実機の `orca orchestration send --help` で、Worker が宛先を省略すると担当 Run に届き、`--type worker_done` には `--outcome succeeded` または `failed` が必須と確認した。照合を実施して差異を見つけた場合と、照合を実施できなかった場合は区別する。前者も作業自体は succeeded になり得る。受入には報告本文と成果の照合が別途必要。通常の返信は完了通知の代用にはならない。
+
+## 共通ルートの候補照会を関数単位で再現（Orca 1.4.322）
+
+Ubuntu の一時領域で、上記固定版の `structuredAgentCatalogTarget`、`resolveStructuredAgentCatalogWorkspacePath`、`readWorkspaceAgentModels` を組み合わせた。期待するパスは `mergeRuntimeFolderWorkspace`、ID から復元した行は `resolvedWorktreeRow` で作った。ホスト判定と登録情報の取得、Agent の導入状態、モデル一覧の読み取りは模擬応答を使った。
+
+POSIX と Windows のパス各 1 組で、通常の親、X、Y、期待パスの相違、行なし、非ローカル、古いルート、ホスト解決失敗の 8 条件を比較した。固定版では通常の親だけが一覧の読み取りに進み、X と Y は resource_server_mismatch になった。一時的に候補照会の戻り値で taskFolderRoot があればその値を優先すると、X と Y もそれぞれの共通ルートで 1 回だけ読み取りに進んだ。残る 5 条件はいずれの実装でも読み取り 0 回。計 32 ケースで期待どおりだった。
+
+比較時のパス一致条件は維持した。実際のホスト判定やプロバイダーには接続していない。これは上流側の修正候補を絞る模擬試験で、配布物や Windows 版への適用、実機での候補取得、X の子の識別は含まない。
