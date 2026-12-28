@@ -373,3 +373,9 @@ Server の追加登録後、未割当の Y を残した試験 DB を新しい領
 Client と Server の元 Git と作業ツリーの計 4 か所で HEAD と変更なしの状態を維持した。別案件 Y は復元元と一致し、専用 Bot の SOUL.md のハッシュも試験前と一致した。検証用の比較処理で正規表現のエスケープと SQLite の返却形式に起因するエラーが出たため、復元済み DB を読み取り専用で再比較した。全 8 テーブルの全行が一致し、両 DB の整合性検査に合格した。共通ルートでの候補照会は引き続き未合格。
 
 worker-show で要求・実効・実行時の設定はいずれも GPT-6 Luna / Low と確認した。Worker は成功終了し、端末と Worker のリソースは解放された。完了報告の送信試行回数はこの応答からは分からない。
+
+### X の完了通知の追加照合（Windows 11・Orca 1.4.322）
+
+終了済みの X の Dispatch だけを worker-read の transcript 指定で照会した。依頼本文を除くと、保存された Worker のツール実行に worker_done が 1 件あり、Task ID と Dispatch ID はともに今回の割当と一致した。終了コード 0、応答は completed。Worker の再開や追送は行っていない。
+
+返却された 8 メッセージには一部のツール入力と本文の省略警告があった。[固定版の読み取り処理](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/workers/transcripts/worker-transcript-payload.ts#L61-L92) では初回に末尾を返し、カーソルはその先の読み取り位置を示す。保存時点の省略分まで復元できるとは限らない。成功した送信は確認できたが、省略部分を含む全試行回数は未確定。
