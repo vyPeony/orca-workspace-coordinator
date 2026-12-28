@@ -353,3 +353,9 @@ worker-show の失敗数と保存された会話だけでは完了通知の試�
 ### X の Server の元 Git に対する限定照会
 
 Windows の既存試験領域で X の名前指定は selector_ambiguous となった。照合済みの共通ルートをパスで指定すると worktree show が成功し、Server の sourcePath を取得できた。そのパスを repo show の対象にすると repo_not_found だった。この照会では独立した repo の ID を取得できなかった。作業用 Git の selector_not_found とは照会対象が異なる。候補の全件取得や再登録はしていない。
+
+### Windows 11 での Server の追加登録と X の再照会（Orca 1.4.322）
+
+既存の X が返した Server の元 Git を指定し、repo_not_found を確認してから、その 1 件だけを Orca にローカル Git として追加した。既存登録の削除や SQLite への再登録は行っていない。元 Git の repo show と X 内の Server の worktree show が成功した。追加前後で元 Git と作業ツリーの HEAD は一致し、両方とも変更なし。
+
+配布版 4d1e077 の probe には初回、元 Git の代わりに作業ツリーを指定して診断が中止された。Orca の実行ファイルを確認し、X の共通ルートと Client、Server の sourcePath で再照会した。既存の試験 DB で両方の子が LISTED、共通ルートは resource_server_mismatch で終了 1。子の識別と候補照会は合格。共通ルートの照会成功や X の受入には数えない。Bot と Worker は起動していない。
