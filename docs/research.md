@@ -115,3 +115,11 @@ Ubuntu の一時領域で、上記固定版の `structuredAgentCatalogTarget`、
 POSIX と Windows のパス各 1 組で、通常の親、X、Y、期待パスの相違、行なし、非ローカル、古いルート、ホスト解決失敗の 8 条件を比較した。固定版では通常の親だけが一覧の読み取りに進み、X と Y は resource_server_mismatch になった。一時的に候補照会の戻り値で taskFolderRoot があればその値を優先すると、X と Y もそれぞれの共通ルートで 1 回だけ読み取りに進んだ。残る 5 条件はいずれの実装でも読み取り 0 回。計 32 ケースで期待どおりだった。
 
 比較時のパス一致条件は維持した。実際のホスト判定やプロバイダーには接続していない。これは上流側の修正候補を絞る模擬試験で、配布物や Windows 版への適用、実機での候補取得、X の子の識別は含まない。
+
+## 上流の開発版での変更（1.4.324 との比較）
+
+[1.4.324 の候補照会](https://github.com/stablyai/orca/blob/d785a30f152398afcc3be6f59f7c3c41b3a38d4c/src/main/runtime/session-tabs/chat/model-catalog-workspace-folder.ts#L49-L73) は ID から行を組み立てる。[開発版の同じ処理](https://github.com/stablyai/orca/blob/04a93730b7ab4273d3c7b64b961cf1947fd531c0/src/main/runtime/session-tabs/chat/model-catalog-workspace-folder.ts#L54-L84) には、フォルダのインスタンス ID なら対象の登録を引き直し、見つからない場合や WSL の UNC パスなら拒否する分岐がある。[上流のテスト](https://github.com/stablyai/orca/blob/04a93730b7ab4273d3c7b64b961cf1947fd531c0/src/main/runtime/workspaces/folder-session-identity-selector.test.ts#L63-L91) も選択したインスタンスの作成先と未登録 ID の両方を扱う。
+
+Ubuntu で両版の ModelCatalogWorkspaceFolder と各版の共有関数を実行した。ホストと登録の応答を模擬し、POSIX と Windows のパスで X、Y、未登録、WSL、別ホスト、通常の親を比較した。各版 12 ケースで想定した差を確認した。X と Y は 1.4.324 で元の親、開発版で各作成先を返した。開発版では未登録、WSL、別ホストを拒否し、通常の親は従来どおりだった。
+
+実機の CLI は 1.4.322。開発版の変更を含む配布版での実測は未確認。次回は対象版を確認して既存の X と Y で候補照会を行う。Server の独立した識別子が得られるかは別途確認する。
