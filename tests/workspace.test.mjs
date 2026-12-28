@@ -263,6 +263,7 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
   if(i===4){
     wt.taskFolderRoot=folder;
     wt.taskFolderMembers=sources.map((sourcePath,j)=>({kind:'git',repoId:'repo'+j,sourcePath,checkoutPath:children[j]}));
+    if(process.env.CLIENT_ONLY)wt.taskFolderMembers.length=1;
     if(process.env.WINDOWS_CASE) {
       for(const m of wt.taskFolderMembers) delete m.repoId;
       if(process.env.BAD_DIR)wt.taskFolderMembers[1].gitdirPath=folder;
@@ -312,7 +313,9 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
 }else if(group==='agent' && cmd==='models' && flag==='--agent' && selector==='codex' &&
     rest[0]==='--worktree' && rest.slice(2).join(' ')==='--environment local --json'){
   require('node:fs').appendFileSync(${JSON.stringify(calls)},rest[1]+'\\n');
-  if(rest[1]==='id:folder' && !process.env.ROOT_OK){
+  if(rest[1]===addresses[2] && process.env.CLIENT_UNAVAILABLE){
+    out({ok:false,error:{code:'model_catalog_unavailable'}});process.exitCode=1;
+  }else if(rest[1]==='id:folder' && !process.env.ROOT_OK){
     out({ok:false,error:{code:process.env.ROOT_ERROR||'resource_server_mismatch',message:'private'}});process.exitCode=1;
   }else out({ok:true,result:{origin:'probe',agent:'codex',models:[{id:'vendor/model',efforts:[{value:'low'}]}]}});
 }else process.exit(1);`,{mode:0o700});
@@ -468,9 +471,18 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
   const paused=ok('show','Atlas','3');
   assert.equal(paused.status,'waiting');
   assert.deepEqual(paused.placement.checks,active.placement.checks);
+  // 未受入の控えから再開しても、照合済みの割当を新規扱いしない。
+  const resumed=join(root,'Resume');
+  ok('restore',ok('backup').backup,resumed);
+  env.OWC_HOME=resumed;
+  assert.deepEqual(ok('show','Atlas','3'),paused);
   reject(...prepare('確認'));
+  reject('check-worker','Atlas','3','5',exe,'d','run');
   reject(...accept(task.id,4));
+  assert.deepEqual(ok('show','Atlas','3'),paused);
   assert.equal(ok(...accept(task.id,5)).revision,8);
+  reject(...accept(task.id,5));
+  reject(...accept(task.id,8));
   assert.deepEqual(ok('show','Atlas',String(waiting.id)),unrelated);
   env.ROOT_OK='1';
   assert.deepEqual(ok(...args,...sources),{common:'LISTED',members:['LISTED','LISTED']});
@@ -507,6 +519,21 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
   assert.deepEqual(done.placement.checks.map(c=>c.action),['replace','proceed']);
   assert.deepEqual(done.placement.members.map(m=>m.checkout),children);
   assert.equal(done.dispatches[0].message,'msg');
+  // Y は共通ルートの失敗と、唯一の子の照会失敗を区別する。
+  delete env.ROOT_OK;
+  env.CLIENT_ONLY='1';
+  const y=ok(...prepare('単一メンバー').slice(0,-1));
+  assert.deepEqual(y.diagnosis,{common:'resource_server_mismatch',members:['LISTED'],ready:false});
+  assert.equal(y.standby,true);
+  env.CLIENT_UNAVAILABLE='1';
+  const bad=exec(...prepare('子の照会不可').slice(0,-1));
+  assert.equal(bad.status,1);
+  const blockedChild=JSON.parse(bad.stdout);
+  assert.deepEqual(blockedChild.diagnosis.members,['model_catalog_unavailable']);
+  assert.equal(blockedChild.standby,false);
+  assert.ok(!('selector' in blockedChild));
+  delete env.CLIENT_UNAVAILABLE;
+  delete env.CLIENT_ONLY;
   const single=ok(...prepare('単体').slice(0,8),sources[0]);
   assert.equal(single.selector,'identity:wt2:local:a');
   assert.equal(ok('show','Atlas',String(single.id)).placement.multi,false);
