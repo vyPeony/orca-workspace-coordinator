@@ -123,3 +123,11 @@ POSIX と Windows のパス各 1 組で、通常の親、X、Y、期待パスの
 Ubuntu で両版の ModelCatalogWorkspaceFolder と各版の共有関数を実行した。ホストと登録の応答を模擬し、POSIX と Windows のパスで X、Y、未登録、WSL、別ホスト、通常の親を比較した。各版 12 ケースで想定した差を確認した。X と Y は 1.4.324 で元の親、開発版で各作成先を返した。開発版では未登録、WSL、別ホストを拒否し、通常の親は従来どおりだった。
 
 実機の CLI は 1.4.322。開発版の変更を含む配布版での実測は未確認。次回は対象版を確認して既存の X と Y で候補照会を行う。Server の独立した識別子が得られるかは別途確認する。
+
+## メンバー専用 Git の識別と候補照会の区別
+
+同じ開発版で、[パスによる作業場所の再照会](https://github.com/stablyai/orca/blob/04a93730b7ab4273d3c7b64b961cf1947fd531c0/src/main/runtime/workspaces/catalog/missed-checkout-refresh.ts#L21-L43) は、先に [登録済みのローカル Git から所有元を探す](https://github.com/stablyai/orca/blob/04a93730b7ab4273d3c7b64b961cf1947fd531c0/src/main/runtime/workspaces/catalog/local-checkout-owner.ts#L60-L111)。共通ルートのモデル候補の修正とは別の処理である。
+
+Ubuntu の一時領域で Client と Server の Git を作り、各作業ツリーを X の下に配置した。開発版から抜き出した findLocalCheckoutOwner に checkout のパスを渡した。Git の管理ファイルは実物を使い、登録行、ローカルパスの比較、ファイルアクセスの範囲制限は試験用に用意した。
+
+親フォルダだけ、親と Client、さらに Server を通常フォルダまたは別ホストの Git とした 4 条件では Server の所有元は得られなかった。Server を同じホストの Git とした場合だけ所有元が一致した。Client も登録した 4 条件で Client の所有元が一致した。この試験では Orca の登録を変更していない。独立登録後の Windows での worktree show やモデル照会の成功は保証しない。
