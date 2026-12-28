@@ -306,7 +306,9 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
 }else if(group==='orchestration' && cmd==='inbox' && flag==='--run' && selector==='run'){
   const row={type:'worker_done',id:'msg',run_id:'run',from_handle:'sender',
     payload:JSON.stringify({dispatchId:'d',taskId:'task',outcome:'succeeded'})};
-  out({ok:true,result:{messages:process.env.TWICE?[row,{...row,id:'other'}]:[row]}});
+  if(process.env.NOTICE==='reply')row.type='status';
+  if(process.env.NOTICE==='failed')row.payload=JSON.stringify({dispatchId:'d',taskId:'task',outcome:'failed'});
+  out({ok:true,result:{messages:process.env.NOTICE==='missing'?[]:process.env.TWICE?[row,{...row,id:'other'}]:[row]}});
 }else if(group==='agent' && cmd==='models' && flag==='--agent' && selector==='codex' &&
     rest[0]==='--worktree' && rest.slice(2).join(' ')==='--environment local --json'){
   require('node:fs').appendFileSync(${JSON.stringify(calls)},rest[1]+'\\n');
@@ -454,7 +456,22 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
     delete env.CHECK;
     assert.deepEqual(ok('show','Atlas','3'),active);
   }
-  assert.equal(ok(...accept(task.id,4)).revision,7);
+  // 通常返信・未着・失敗を受け入れず、確認待ちから同じ割当の通知を再確認する。
+  const unrelated=ok('show','Atlas',String(waiting.id));
+  for(const notice of ['reply','missing','failed']){
+    env.NOTICE=notice;
+    reject(...accept(task.id,4));
+    delete env.NOTICE;
+    assert.deepEqual(ok('show','Atlas','3'),active);
+  }
+  ok('progress','Atlas','3','4','waiting','同じ割当の完了通知を確認');
+  const paused=ok('show','Atlas','3');
+  assert.equal(paused.status,'waiting');
+  assert.deepEqual(paused.placement.checks,active.placement.checks);
+  reject(...prepare('確認'));
+  reject(...accept(task.id,4));
+  assert.equal(ok(...accept(task.id,5)).revision,8);
+  assert.deepEqual(ok('show','Atlas',String(waiting.id)),unrelated);
   env.ROOT_OK='1';
   assert.deepEqual(ok(...args,...sources),{common:'LISTED',members:['LISTED','LISTED']});
   const twice=ok(...prepare('再不一致'));

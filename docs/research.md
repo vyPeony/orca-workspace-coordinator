@@ -99,3 +99,7 @@ Linux 配布版の help で worker-stop と send の指定方法を確認した�
 - [実行時の観測](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/workers/launch/worker-runtime.ts) の admitted は実行経路が報告した選択値。プロバイダー内部での固定は証明しない。
 - [停止確定](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-stop.ts) と [端末解放](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/db/worker-terminal/worker-terminal-release.ts) を再照会する。停止要求の受理だけでは再作成しない。
 - 「Worker stopped without reporting」は、完了報告を送らずにターンを終えたときの[通知](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/workers/turn-stops/worker-turn-stop-wording.ts#L13-L18)。[休止の記録](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/orchestration/workers/turn-stops/worker-presence-report.ts#L127-L143)では resting になり得る。プロセス終了の通知は別にある。
+
+## Worker の完了通知（Windows 配布版 1.4.322）
+
+実機の `orca orchestration send --help` で、Worker が宛先を省略すると担当 Run に届き、`--type worker_done` には `--outcome succeeded` または `failed` が必須と確認した。照合を実施して差異を見つけた場合と、照合を実施できなかった場合は区別する。前者も作業自体は succeeded になり得る。受入には報告本文と成果の照合が別途必要。通常の返信は完了通知の代用にはならない。
