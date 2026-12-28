@@ -91,6 +91,10 @@ Copilot の利用可否は契約・組織ポリシーも確認する。[8]
 
 固定版では [ファイルシステム用の ID 解析](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/shared/worktree/id.ts#L116-L130) が接尾辞を除去する。[候補照会](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/session-tabs/chat/structured-session-workspace-scope.ts#L280-L317) が [ID からの行復元](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/workspaces/catalog/resolved-worktree-row.ts#L38-L67) に進むと、元の親と作成先を比較している可能性がある。内部の比較値は未観測のため原因の確定には至っていない。ID を書き換えたり元の親を代用したりしない。
 
+同じ固定版の関数を Ubuntu 上で直接比較した。通常フォルダ型の架空の親から `getRuntimeFolderWorkspaceInstanceId` で ID を作り、同じ ID とメタデータを [mergeRuntimeFolderWorkspace](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/workspaces/catalog/runtime-folder-workspace.ts#L30-L51) と `resolvedWorktreeRow` に渡した。POSIX と Windows の両形式で、`taskFolderRoot` を省くと両方の path が元の親になった。別の作成先を設定すると、前者だけが作成先を返し、後者は元の親を返した。未使用の依存関数は呼ばれたら失敗する代替にした。これは関数単位の再現で、実機の RPC 内部を計測した結果ではない。
+
+子の識別は別経路。[path セレクターの判定](https://github.com/stablyai/orca/blob/c5ec58c36a9a914e56abd73b93273a5717efbe80/src/main/runtime/workspaces/workspace-selectors.ts#L143-L166) は候補の worktree.path と照合する。親の taskFolderMembers に checkoutPath があるだけでは、その子が候補に含まれるとは限らない。
+
 ## 待機と停止の根拠（1.4.322）
 
 Linux 配布版の help で worker-stop と send の指定方法を確認した。以下は同版の固定ソースに基づく。Windows での待機と本依頼の送信は[実機確認済み](validation-results.md)。停止と再作成は未実測。
