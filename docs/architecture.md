@@ -1,4 +1,4 @@
-# 設計と運用の境界
+# 旧 Markdown 方式の設計と運用の境界
 
 > [SQLite 版の手順](workspace.md) を先に参照してください。以下の Markdown 台帳とタスク票は旧方式です。
 

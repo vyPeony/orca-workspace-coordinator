@@ -1,37 +1,39 @@
 # Orca Workspace Coordinator
 
-Windows 11 で、複数製品の開発状況をローカルの SQLite に記録し、ブラウザで確認するためのツールです。製品 Bot は CLI を通じて担当製品のタスクを管理します。Windows 11 では SQLite、閲覧画面、Codex Worker の単体起動を確認しました。Orca 1.4.322 で複数リポジトリの並列配置とメモからの再開にも成功しました。Orca 1.4.325 では [Task Folder の共通ルートと各 Git のモデル候補照会](docs/validation-results.md)に成功しました。
+Windows 11 で、複数製品の開発状況をローカルの SQLite に記録し、ブラウザで確認するためのツールです。製品 Bot は CLI を通じて担当製品のタスクを管理します。
 
-Ubuntu の隔離環境では専用 Bot から Codex Worker を起動し、SQLite への記録と復元まで確認しました。[検証結果と必要だった承認](docs/validation-results.md)を参照してください。Linux 版 1.4.324 でも共通ルートの照会は失敗するため、[対象別の診断](docs/model-check.md)で各 Git の結果と区別します。
+Windows 11・Orca 1.4.325・Codex の実機試験で、単体 Git と複数 Git の Worker による照合・受入、復元した SQLite からの再開を確認しました。[実機報告](docs/validation-results.md)
 
 個人利用向けの公開資料です。外部の Issue・Pull Request は受け付けていません。ライセンスは設定していません。
 
-## まず架空データで試す
+## 配布物を用意する
 
-必要なものは正式版の **Node.js 26.0.0 以上**と **Git 2.50.0 以上**です。追加の npm パッケージや常駐サービスは不要です。本人だけが使うローカルの一時領域を確認し、配布物を業務リポジトリや個人データの外に展開します。
+必要なものは正式版の **Node.js 26.0.0 以上**と **Git 2.50.0 以上**です。追加の npm パッケージや常駐サービスは不要です。本人だけが使うローカルの一時領域を確認し、配布フォルダは業務リポジトリや個人データの外に置きます。
 
-**初回は `Trial.cmd` をダブルクリック**します。架空の Git 3 件を作り、別プロセスでの同時更新、報告、完了、復元を検査してから閲覧画面を開きます。Atlas の完了案件と Beacon の確認待ち案件が見えれば画面の確認もできます。Orca への登録、通信を伴うモデル照会、Worker 起動は行いません。[Windows と Codex の試験手順](docs/windows-codex.md)を参照してください。
+- 配布 ZIP を使う場合は展開し、そのフォルダを開きます。
+- `Update.cmd` で更新する場合は、初回から専用の Clone を使います。
 
-## 実際の製品を登録する
+  ```powershell
+  git clone https://github.com/vyPeony/orca-workspace-coordinator.git
+  Set-Location orca-workspace-coordinator
+  ```
+
+## 初回の使い方
 
 旧 Markdown 台帳は読み込みません。旧ファイルを残したまま新規に開始します。旧 Bot 規則の台帳更新指示は SQLite に対応していないため、そのまま適用しないでください。
+
+1. **`Trial.cmd` をダブルクリック**します。一時領域に架空の SQLite DB と Git 3 件を作成し、同時更新、報告、完了、復元を検査してから閲覧画面を開きます。Atlas の完了案件と Beacon の確認待ち案件が表示されます。Orca への登録、通信を伴うモデル照会、Worker 起動は行いません。[Windows と Codex の試験手順](docs/windows-codex.md)
+2. **`Setup.cmd` で製品名と要求モデルを登録**します。Git はこの時点では未登録です。実効モデルの確認や自律起動の許可は含みません。
+3. **元の Git を登録し、製品 Bot を設定**します。[SQLite の操作・復元手順](docs/workspace.md)と[製品 Bot の運用指示書](docs/bot.md)を参照してください。
+4. **`Dashboard.cmd` で全製品のタスクを閲覧**します。
 
 | 操作 | Windows | 配布フォルダでの同等のコマンド |
 | --- | --- | --- |
 | 架空データの試験 | `Trial.cmd` | `node tools/workspace-trial.mjs --open` |
-| 製品名と Worker モデルを登録 | `Setup.cmd` | `node tools/workspace.mjs setup` |
+| 製品名と要求モデルを登録 | `Setup.cmd` | `node tools/workspace.mjs setup` |
 | 全製品を閲覧 | `Dashboard.cmd` | `node tools/workspace.mjs dashboard --open` |
 | 配布物を更新 | `Update.cmd` | `node tools/update.mjs` |
 | 配布物を巻き戻す | `Rollback.cmd` | `node tools/update.mjs --rollback` |
-
-[製品 Bot の運用指示書](docs/bot.md) と [SQLite の操作・復元手順](docs/workspace.md) を確認してください。初期設定は製品名と要求モデルの記録までです。実効モデルの確認や自律起動の許可は含みません。
-
-更新を使う場合は ZIP の代わりに専用の Clone を用意します。
-
-```powershell
-git clone https://github.com/vyPeony/orca-workspace-coordinator.git
-Set-Location orca-workspace-coordinator
-```
 
 ## 更新
 
@@ -59,5 +61,11 @@ ZIP を展開しただけなら、個人データが入っていないことを�
 - [Bot の設定と再開](docs/bot.md) · [タスク・閲覧画面・復元](docs/workspace.md)
 - [モデル照会](docs/model-check.md) · [Windows 11 と Codex の統合試験](docs/windows-codex.md)
 - [検証結果](docs/validation-results.md) · [設計判断](docs/decisions/002-shared-sqlite.md) · [資料一覧と旧版資料](docs/README.md)
+
+Windows 11 の Orca 1.4.325 では、Task Folder の共通ルートと各 Git のモデル候補照会にも成功しました。[実機の照会結果](docs/validation-results.md)
+
+Ubuntu の隔離環境では専用 Bot から Codex Worker を起動し、SQLite への記録と復元まで確認しました。[検証結果と必要だった承認](docs/validation-results.md)
+
+Linux 版 1.4.324 では Task Folder の共通ルートのモデル候補照会が失敗し、各 Git の照会は成功しました。[対象別の診断](docs/model-check.md)
 
 今回の最終検証対象は Windows 11 と Codex です。Copilot 固有の動作は対象外です。
