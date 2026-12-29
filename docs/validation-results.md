@@ -414,6 +414,8 @@ X の受入後に復元した試験 DB を配布版 4d1e077 で確認した。�
 
 同じ CLI の `status --environment local --json` は終了 0、`ok: true` だったが、`app.running` と `runtime.reachable` はどちらも false だった。Orca と同名のプロセスは存在したが、表示中のメインウィンドウは確認できなかった。プロセスの存在や status の終了値だけでは接続成功と判定しない。
 
+試験に使った CLI と同じ配布先の Desktop 本体を通常の方法で 1 回開いた。起動後 105 秒までに 4 回確認し、いずれも両項目は false。接続が戻らなかったため、その後の X の照会は行わなかった。既存プロセスの終了や追加起動はしていない。復元先の読み取りは合格、Orca への再接続は未解決である。
+
 ### 配布 CLI と模擬試験の区別
 
 - **Windows 配布版の help**　1.4.325 の worker-show、worker-start、worker-stop、send、inbox で[担当規則](bot.md)のオプションを確認。再作成時は元の Run・Task と失敗した Dispatch を指定し、新規 Task 用の spec は併用しない。停止要求の成功だけでは端末解放を保証しない。実際の停止・再作成は未実測。
