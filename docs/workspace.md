@@ -38,6 +38,8 @@ node $tool complete Atlas 1 4 '検証完了' '比較記録'
 
 ## バックアップと復元
 
+`backup`、`restore`、`dashboard` は、製品 Bot の制限を外さず、`OWC_PRODUCT` が未設定の別の管理端末で対象の `OWC_HOME` を確認してから実行する。
+
 UTC 日付ごとの初回更新前と複数 repo の一括登録前に控えを作る。初日の控えには初回登録以降のデータがないため、重要な作業後にも `node $tool backup` を実行する。控えは同一保存先の `Backups` に残る。自動削除はしない。端末故障に備えて別の非公開媒体にも保全する。
 
 1. 書き込みを止める。控えのファイル名を選び、`node $tool restore $backupName $newRoot` で別の新規領域へ復元する。元 DB が破損していても控えを読み取れる。既存先は拒否する。
