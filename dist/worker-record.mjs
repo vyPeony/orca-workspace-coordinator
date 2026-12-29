@@ -85,9 +85,7 @@ export function verifyCompletion(reply, inbox, message) {
 export const placementTable = `CREATE TABLE IF NOT EXISTS task_placements(
   task INTEGER PRIMARY KEY REFERENCES tasks, snapshot TEXT NOT NULL
 ) STRICT;`;
-export function hasPlacements(db) {
-    return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='task_placements'").get());
-}
+export { hasPlacements } from './workspace.mjs';
 export function completionId(reply, inbox) {
     const dispatch = record(record(reply).dispatch);
     const rows = record(inbox).messages;

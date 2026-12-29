@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { selectionWarning, contextTable } from '../dist/worker-record.mjs';
+import { selectionWarning, contextTable, placementTable } from '../dist/worker-record.mjs';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { spawnSync,spawn,execFileSync } from 'node:child_process';
@@ -45,6 +45,70 @@ test('初期化と製品境界、古い版、未報告の完了、二重報告�
   reject('progress','Atlas','1','4','active','再開');
   assert.equal(ok('show','Atlas','1').dispatches.length,1);
   assert.equal(readdirSync(join(home,'Backups')).length,1);
+});
+
+function savedCheck(home,action,placement={standby:true,checks:[]}) {
+  const db=new DatabaseSync(join(home,'workspace.db'));
+  try {
+    db.exec(placementTable);
+    const snapshot=action?{...placement,checks:[{dispatch:'d',run:'r',task:'t',action}]}:placement;
+    db.prepare('INSERT INTO task_placements VALUES (?,?)').run(1,JSON.stringify(snapshot));
+  } finally {db.close();}
+}
+
+test('照合なし・stop・replace・hold では報告の有無にかかわらず個別完了を拒否する',t=>{
+  for (const action of [undefined,'stop','replace','hold']) {
+    const {ok,reject,home}=fixture(t);
+    savedCheck(home,action);
+    const rejectCompletion=()=>{
+      const before=ok('show','Atlas','1');
+      reject('complete','Atlas','1',String(before.revision),'済','根拠');
+      assert.deepEqual(ok('show','Atlas','1'),before,action??'照合なし');
+    };
+    rejectCompletion();
+    ok('dispatch','Atlas','1','1','d','r','t','w','vendor/model');
+    rejectCompletion();
+    ok('receipt','Atlas','1','2','d','m','報告','受入','根拠');
+    rejectCompletion();
+  }
+});
+
+test('待機導入前の standby がない案件は報告後に個別完了できる',t=>{
+  const {ok,home,root}=fixture(t);
+  const placement={root:join(root,'Client')};
+  savedCheck(home,undefined,placement);
+  ok('dispatch','Atlas','1','1','d','r','t','w','vendor/model');
+  ok('receipt','Atlas','1','2','d','m','報告','受入','根拠');
+  assert.deepEqual(ok('complete','Atlas','1','3','済','根拠'),{id:1,revision:4,status:'completed'});
+  assert.deepEqual(ok('show','Atlas','1').placement,placement);
+});
+
+test('復元後も起動照合だけで完了にせず、同じ割当の報告を個別に記録できる',t=>{
+  const {ok,reject,env,home,root}=fixture(t);
+  savedCheck(home,'proceed');
+  const restored=join(root,'Resume');
+  ok('restore',ok('backup').backup,restored);
+  env.OWC_HOME=restored;
+  const before=ok('show','Atlas','1');
+  reject('complete','Atlas','1','1','済','照合のみ');
+  assert.deepEqual(ok('show','Atlas','1'),before);
+  for (const ids of [['d','other','t'],['d','r','other']])
+    reject('dispatch','Atlas','1','1',...ids,'w','vendor/model');
+  ok('dispatch','Atlas','1','1','d','r','t','w','vendor/model');
+  reject('complete','Atlas','1','2','済','未報告');
+  ok('receipt','Atlas','1','2','d','m','報告','受入','根拠');
+  assert.equal(ok('complete','Atlas','1','3','済','根拠').status,'completed');
+});
+
+test('照合履歴の割当を別件や別製品へ取り込まない',t=>{
+  const {ok,reject,home}=fixture(t);
+  savedCheck(home,'proceed');
+  ok('product','Beacon','vendor/model');
+  for (const product of ['Atlas','Beacon']) {
+    const {id}=ok('task',product,'別件','範囲','条件','次');
+    reject('dispatch',product,String(id),'1','d','r','t','w','vendor/model');
+    assert.deepEqual(ok('show',product,String(id)).dispatches,[]);
+  }
 });
 
 test('別プロセスのロック解放後に再試行して1件だけ保存する',async t=>{
@@ -481,6 +545,13 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
   reject(...prepare('確認'));
   reject('check-worker','Atlas','3','5',exe,'d','run');
   reject(...accept(task.id,4));
+  assert.deepEqual(ok('show','Atlas','3'),paused);
+  const acceptLong=message=>['accept','Atlas',String(task.id),String(paused.revision),exe,'d','run',folder,message,'報告','受入','証拠'];
+  env.TWICE='1';
+  reject(...acceptLong('msg'));
+  delete env.TWICE;
+  assert.deepEqual(ok('show','Atlas','3'),paused);
+  reject(...acceptLong('other'));
   assert.deepEqual(ok('show','Atlas','3'),paused);
   assert.equal(ok(...accept(task.id,5)).revision,8);
   reject(...accept(task.id,5));

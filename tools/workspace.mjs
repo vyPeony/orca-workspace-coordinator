@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { change, number, requireInput, schema, folderSources, registrations } from '../dist/workspace.mjs';
+import { change, checkAssignment, number, requireInput, schema, folderSources, registrations } from '../dist/workspace.mjs';
 
 import { contextTable, extractWorker, record, hasContext, historyQuery, selectionWarning, verifyCompletion,
   placementTable, hasPlacements, completionId, modelDecision } from '../dist/worker-record.mjs';
@@ -436,7 +436,8 @@ async function main([op,product,...args]) {
           last.task===data.task && modelDecision(data,saved)==='proceed');
       }
       const inbox=query(exe,['orchestration','inbox','--run',run,'--full']);
-      message=short?completionId(reply,inbox):args[6];
+      message=saved?completionId(reply,inbox):args[6];
+      if (!short) requireInput(message===args[6]);
       requireInput(message.trim());
       verifyCompletion(reply,inbox,message);
     }
@@ -493,13 +494,13 @@ async function main([op,product,...args]) {
           ...(snapshot.standby?{selector:snapshot.selector}:{})};
         if (!snapshot.standby) process.exitCode=1;
       } else if (checking) {
-        const {saved,data,location,reply}=capture;
+        const {data,location,reply}=capture;
+        // COMMIT がロック待ちで再試行になっても、未確定の判断を引き継がない。
+        const saved=structuredClone(capture.saved);
         confirmRegistration(db,product,location);
         const task=number(args[0]);
         requireInput(!db.prepare('SELECT 1 FROM dispatches WHERE task=? OR dispatch=?').get(task,data.dispatch));
-        requireInput(!db.prepare(`SELECT 1 FROM tasks t JOIN task_placements p ON t.id=p.task,
-          json_each(p.snapshot,'$.checks') c WHERE t.product=? AND t.status!='completed' AND p.task<>?
-          AND json_extract(c.value,'$.dispatch')=?`).get(product,task,data.dispatch));
+        checkAssignment(db,task,data.dispatch,data.run,data.task);
         const action=checkLaunch(saved,data,reply);
         const next={
           proceed:'実行時照合済み。送信状況を確認し二重送信しない',

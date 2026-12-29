@@ -40,6 +40,19 @@ export function number(value:string) {
   requireInput(/^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)));
   return Number(value);
 }
+export function hasPlacements(db:Pick<DB,'prepare'>) {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='task_placements'").get());
+}
+
+// 受入前は dispatches にまだ行がない。照合済みの割当も全製品で一意に扱う。
+export function checkAssignment(db:Pick<DB,'prepare'>,id:number,dispatch:string,run:string,task:string) {
+  if (!hasPlacements(db)) return;
+  requireInput(!db.prepare(`SELECT 1 FROM task_placements p, json_each(p.snapshot,'$.checks') c
+    WHERE json_extract(c.value,'$.dispatch')=? AND
+    (p.task<>? OR json_extract(c.value,'$.run') IS NOT ? OR json_extract(c.value,'$.task') IS NOT ?)`)
+    .get(dispatch,id,run,task));
+}
+
 export function change(db:DB, operation:string, product:string, args:string[]) {
   requireInput(isProjectId(product) && args.every(v=>v.trim() === v && v.length && v.length <= 8192 && !/[\p{Cc}\p{Cf}]/u.test(v)));
   const now = new Date().toISOString();
@@ -74,6 +87,17 @@ export function change(db:DB, operation:string, product:string, args:string[]) {
       break;
     case 'complete':
       requireInput(fields.length === 2 && !db.prepare('SELECT 1 FROM dispatches LEFT JOIN receipts USING(dispatch) WHERE task=? AND message IS NULL').get(id));
+      if (hasPlacements(db)) {
+        const row=db.prepare('SELECT snapshot FROM task_placements WHERE task=?').get(id);
+        const saved=row && JSON.parse(String(row.snapshot));
+        // 待機起動の導入前に保存した案件には standby がない。
+        if (saved?.standby!==undefined) {
+          const last=saved.checks?.at(-1);
+          requireInput(saved.standby && last?.action==='proceed' &&
+            db.prepare('SELECT 1 FROM dispatches WHERE task=? AND dispatch=? AND run=? AND orcaTask=?')
+              .get(id,last.dispatch,last.run,last.task));
+        }
+      }
       [result,evidence] = fields;
       status = 'completed';
       next = '';
@@ -83,6 +107,7 @@ export function change(db:DB, operation:string, product:string, args:string[]) {
       const model = db.prepare('SELECT model FROM products WHERE product=?').get(product)?.model;
       requireInput(typeof model === 'string');
       const [dispatch,run,orcaTask,worker,effective] = fields;
+      checkAssignment(db,id,dispatch,run,orcaTask);
       db.prepare('INSERT INTO dispatches VALUES (?,?,?,?,?,?,?,?)').run(dispatch,id,run,orcaTask,worker,model,effective,now);
       if (effective !== model) status = 'waiting';
       break;
