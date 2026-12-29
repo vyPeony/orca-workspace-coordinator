@@ -17,6 +17,8 @@
 1. **重複防止**　タスク番号が既知なら `show 製品 番号`、不明なら `pending 製品` で再開候補を調べる。pending の waiting はタスクの確認待ちを示す。別件と明確な行はそのまま残し、新規依頼を進める。同じ依頼の候補だけ show で対象、dispatches、placement.checks を照合し、同じ依頼なら既存の番号を使う。受入前は割当記録が 0 件でも Worker が動いている場合がある。対象が曖昧、起動状況が不明、または対象に未報告の割当がある場合は起動しない。新規の作業依頼で同じ案件がなければ、一覧の確認だけで終了せず、続けて `targets 製品` で登録先とモデルを取得し、第 2 項に進む。登録先はこの照会で確認する。
 2. **準備**　新規に Worker を使う場合は次のコマンドを 1 回実行する。各引数は個別に引用する。単体 Git は登録済みの絶対パスを使う。既存 Task Folder は共通ルートの後ろに、許可された元の Git の絶対パスを全件並べる。対象外の Git を追加しない。
 
+既存 Task Folder を使う新規案件では、案件番号と版はまだない。元 Git の照合後に実行する `prepare` が案件を登録し、JSON で `id` と `revision` を返す。これらは `prepare` の入力には不要で、利用者に尋ねたり、別件の値を流用したり、先に `task` で登録したりしない。
+
 既存 Task Folder の新規依頼では、targets の直後に、指定された Orca 本体で次の読み取り専用の照会を実行する。管理 CLI の指定は Orca 本体の操作には適用しない。workspace.mjs に worktree コマンドはない。PowerShell では `$root` に指定された共通ルートの絶対パスを入れ、`& $orcaExe worktree show --worktree "path:$root" --environment local --json` を使う。位置引数は禁止。成功時は `result.worktree.taskFolderMembers` の各 Git の `sourcePath` を `targets` の `paths` と照合し、全件一致した元 Git を prepare に渡す。`checkoutPath` は作業用であり、元 Git に使わない。照会の権限がない場合、照会が失敗した場合、または全件一致を確認できない場合は停止し、どの条件が満たせなかったかを報告する。
 Worker を使って受入まで進める依頼では、元 Git の照合は準備の途中である。重複がなく、対象と許可範囲が一致したら、同じターンで続けて prepare を実行し、下の判断表に従う。途中で止める場合は、未達の条件を具体的に報告する。
 
