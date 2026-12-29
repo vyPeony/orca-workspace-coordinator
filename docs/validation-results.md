@@ -422,8 +422,15 @@ X の受入後に復元した試験 DB を配布版 4d1e077 で確認した。�
 
 Worker は succeeded・settled、Dispatch は completed。端末の所有・解放状態はともに released で、Worker のリソースも解放済みだった。要求・実効・実行時のモデルと推論強度はすべて GPT-6 Luna / Low。今回の集計では実行時の source が admitted かどうかは未確認。再起動や再送をせずに完了状態を確認できた。接続できなかった原因は未確定。
 
+### 試験用 Bot 削除後の再開確認（Windows 11・Orca 1.4.325）
+
+試験用 Bot を削除し、X の作業場所の表示を完了にした後、復元先の SQLite を読み取った。X は完了済み、版 5、報告 1 件で、最後の proceed と割当の Dispatch・Run・Task が一致した。未完了の一覧には未割当の Y だけがあり、確認待ちの版 1 のままだった。DB 本体の SHA-256 は照会前後で一致した。
+
+Orca 上の表示は X が completed、Y が in-progress。X の Client・Server と Y の Client は作業場所、HEAD、ブランチが準備時と一致し、変更はなかった。保存済みの X の Dispatch に限り worker-show を 1 回実行し、成功終了と端末解放を再確認した。要求・実効・実行時は GPT-6 Luna / Low で、`result.worker.startOptions.runtime.source` は **admitted** だった。新たな起動や送信はしていない。これは既存の割当の再照会で、Bot 削除後の履歴全体の保持を保証するものではない。
+
 ### 配布 CLI と模擬試験の区別
 
+- **停止・再作成の途中での復元（Ubuntu）**　模擬応答で、初回不一致の stop、停止確認後の replace、再不一致で停止確認後の hold の各時点で SQLite の控えを別の新規領域へ復元した。各復元先で版と照合履歴を含む案件全体が一致した。停止済みの同じ割当を再照合しても replace は再発行されず、hold 後は 3 件目の照合と完了を拒否した。別件の確認待ちも不変だった。
 - **Windows 配布版の help**　1.4.325 の worker-show、worker-start、worker-stop、send、inbox で[担当規則](bot.md)のオプションを確認。再作成時は元の Run・Task と失敗した Dispatch を指定し、新規 Task 用の spec は併用しない。停止要求の成功だけでは端末解放を保証しない。実際の停止・再作成は未実測。
 - **Windows のメモリ内 SQLite**　Node.js 26.15.1 で配布ファイルを変更せず、メモリ上の `dist/workspace.mjs` が修正版 23b5483 と SHA-256 で一致することを確認した。架空の照合済み案件で、割当登録前と報告前の完了、別製品への同一 Dispatch の登録を拒否した。正しい割当と報告後は完了し、別製品は不変。整合性検査は正常、外部キー違反なし。実際の Orca との連携や修正版 CLI 全体の試験は含まない。
 - **Ubuntu の復元試験**　未受入の控えを復元し、worker-show が `runtime_unavailable` になる条件を模擬した。`accept` と個別の `complete` は失敗し、対象と別件の確認待ちは不変。正常な応答に戻すと同じ割当・同じ版から受け入れることができた。

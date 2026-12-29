@@ -351,7 +351,7 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
   const mode=process.env.CHECK;
   const terminalResource={ownershipState:mode==='external'?'external':'owned',ownerDispatchId:selector,
     originDispatchId:selector,terminalHandle:'sender',worktreeId:'folder',releaseState:'not_requested'};
-  dispatch.retryOfDispatchId=selector==='d'?'first':selector==='b'?'a':null;
+  dispatch.retryOfDispatchId=({d:'first',b:'a',c:'b'})[selector]??null;
   worker.startOptions.runtime={source:mode==='unknown'?'configured':'admitted',model:mode==='wrong'?'other':'vendor/model',effort:'low'};
   if(mode==='effort'||mode==='changed')worker.startOptions.runtime.effort='high';
   if(mode==='missing'||mode==='incomplete')delete worker.startOptions.runtime.effort;
@@ -569,11 +569,36 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
   assert.deepEqual(ok(...args,...sources),{common:'LISTED',members:['LISTED','LISTED']});
   const twice=ok(...prepare('再不一致'));
   assert.equal(twice.ready,true);
+  const twiceId=String(twice.id);
+  const showTwice=()=>ok('show','Atlas',twiceId);
+  const restoreTwice=(action,revision)=>{
+    const before=showTwice();
+    assert.equal(before.revision,revision);
+    assert.equal(before.placement.checks.at(-1).action,action);
+    const restored=join(root,'Resume-'+action);
+    ok('restore',ok('backup').backup,restored);
+    env.OWC_HOME=restored;
+    assert.deepEqual(showTwice(),before,action);
+    return before;
+  };
   assert.equal(check(twice,1,'a','wrong'),'stop');
+  restoreTwice('stop',2);
   assert.equal(check(twice,2,'a','stopped'),'replace');
+  const replaced=restoreTwice('replace',3);
+  env.CHECK='stopped';
+  reject('check-worker','Atlas',twiceId,String(replaced.revision),exe,'a','run');
+  delete env.CHECK;
+  assert.deepEqual(showTwice(),replaced);
   assert.equal(check(twice,3,'b','wrong'),'stop');
   assert.equal(check(twice,4,'b','stopped'),'hold');
-  reject('check-worker','Atlas',String(twice.id),'5',exe,'c','run');
+  const held=restoreTwice('hold',5);
+  env.CHECK='match';
+  reject('check-worker','Atlas',twiceId,String(held.revision),exe,'c','run');
+  delete env.CHECK;
+  assert.deepEqual(showTwice(),held);
+  reject('complete','Atlas',twiceId,String(held.revision),'済','根拠');
+  assert.deepEqual(showTwice(),held);
+  assert.deepEqual(ok('show','Atlas',String(waiting.id)),unrelated);
   for (const mode of ['unknown','external','missing','reused']){
     const test=ok(...prepare(mode));
     reject('check-worker','Atlas',String(test.id),'1',exe,'a','run');
