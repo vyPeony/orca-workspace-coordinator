@@ -405,3 +405,15 @@ worker-show で要求・実効・実行時の設定はいずれも GPT-6 Luna / 
 - 別の読み取り接続で最初の COMMIT を競合させた。従来は起動照合が中止された。修正後は未確定の判断を破棄し、読み取り接続の解放後に版 2、proceed 1 件となった。
 
 実際に使ったのは配布 CLI、SQLite と試験用 Git。Orca の応答は模擬であり、Windows での修正版の動作や Worker の起動自体を防ぐ機能を確認したものではない。
+
+### Windows 11・Orca 1.4.325 での復元先の読み取り
+
+X の受入後に復元した試験 DB を配布版 4d1e077 で確認した。担当製品を Atlas に限定し、`pending` と対象 2 件の `show` がいずれも終了 0。未割当の Y だけが確認待ちで、X は完了済み、版 5、割当・報告各 1 件だった。最後の proceed の Dispatch・Run・Task は割当の dispatch・run・orcaTask と一致した。照会前後で復元先 DB 本体の SHA-256 は同一。先に参照した復元元も読み取りのみ。Bot や Worker の起動、追送は行っていない。
+
+1.4.322 で成功終了と解放を確認した X の同じ Dispatch に対し、更新後の `worker-show` は終了 1。追加の限定照会で `ok: false`、`runtime_unavailable` を確認した。実行環境のメタデータを取得できなかったため、この時点の Worker の状態は未確認。割当の消失や更新による不具合とは断定できない。
+
+### 配布 CLI と模擬試験の区別
+
+- **Windows 配布版の help**　1.4.325 の worker-show、worker-start、worker-stop、send、inbox で[担当規則](bot.md)のオプションを確認。再作成時は元の Run・Task と失敗した Dispatch を指定し、新規 Task 用の spec は併用しない。停止要求の成功だけでは端末解放を保証しない。実際の停止・再作成は未実測。
+- **Windows のメモリ内 SQLite**　Node.js 26.15.1 で配布ファイルを変更せず、メモリ上の `dist/workspace.mjs` が修正版 23b5483 と SHA-256 で一致することを確認した。架空の照合済み案件で、割当登録前と報告前の完了、別製品への同一 Dispatch の登録を拒否した。正しい割当と報告後は完了し、別製品は不変。整合性検査は正常、外部キー違反なし。実際の Orca との連携や修正版 CLI 全体の試験は含まない。
+- **Ubuntu の復元試験**　未受入の控えを復元し、worker-show が `runtime_unavailable` になる条件を模擬した。`accept` と個別の `complete` は失敗し、対象と別件の確認待ちは不変。正常な応答に戻すと同じ割当・同じ版から受け入れることができた。

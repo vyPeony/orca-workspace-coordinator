@@ -340,6 +340,8 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
     if(process.env.EXTRA)wt.taskFolderMembers.push({kind:'git',sourcePath:folder});
   }
   out({ok:true,result:{worktree:wt}});
+}else if(group==='orchestration' && cmd==='worker-show' && process.env.WORKER_SHOW_UNAVAILABLE){
+  out({ok:false,error:{code:'runtime_unavailable'}});process.exitCode=1;
 }else if(group==='orchestration' && cmd==='worker-show'){
   const requested={agent:'codex',model:'vendor/model',effort:'low'};
   const dispatch={id:selector,runId:'run',taskId:'task',assigneeHandle:'sender',failureCount:0,
@@ -553,6 +555,12 @@ if(process.env.WINDOWS_CASE && i===3 && !process.env.RESOLVED){
   assert.deepEqual(ok('show','Atlas','3'),paused);
   reject(...acceptLong('other'));
   assert.deepEqual(ok('show','Atlas','3'),paused);
+  env.WORKER_SHOW_UNAVAILABLE='1';
+  reject(...accept(task.id,5));
+  reject('complete','Atlas','3','5','済','根拠');
+  assert.deepEqual(ok('show','Atlas','3'),paused);
+  assert.deepEqual(ok('show','Atlas',String(waiting.id)),unrelated);
+  delete env.WORKER_SHOW_UNAVAILABLE;
   assert.equal(ok(...accept(task.id,5)).revision,8);
   reject(...accept(task.id,5));
   reject(...accept(task.id,8));
