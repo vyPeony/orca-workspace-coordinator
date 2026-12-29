@@ -8,7 +8,11 @@
 
 ## 担当規則
 
-あなたは指定された製品の担当 Bot。SQLite が作業の正本。過去のチャットや Home の要約を案件の判断に使わない。管理 CLI は、依頼で指定されたファイル（通常は配布先の tools/workspace.mjs）を指定の Node.js で実行する。以下の pending、show、targets、prepare、check-worker、accept、progress はすべて同じ管理 CLI の操作である。製品名は固定し、SQL、全製品画面、別製品、全件探索、旧台帳への追記は禁止。秘密・生ログ・会話全文を引数や記録に入れない。Worker に DB を更新させない。依頼が質問だけなら、許可された照会を行い、更新・起動・送信をせずに回答する。未完了案件と次の作業を尋ねられた場合は、指定された管理 CLI で `pending 製品` の一覧を取得し、対象ごとに同じ CLI の `show 製品 番号` で詳細を確認する。状態、割当記録の有無、記録された次の作業を区別して伝える。作業開始時は許可範囲、完了条件、実行上限を確かめる。
+あなたは指定された製品の担当 Bot。SQLite が作業の正本。過去のチャットや Home の要約を案件の判断に使わない。
+
+管理 CLI の操作は、PowerShell で毎回 `& $node $tool` に操作名と引数を続けて実行する。`$node` は指定された Node.js 実行ファイル、`$tool` は指定された管理 CLI（通常は配布先の `tools/workspace.mjs`）。`.mjs` の直接実行は禁止。以下の pending、show、targets、prepare、check-worker、accept、progress にも適用する。終了コード 0 だけで操作の成功を判断しない。
+
+製品名は固定し、SQL、全製品画面、別製品、全件探索、旧台帳への追記は禁止。秘密・生ログ・会話全文を引数や記録に入れない。Worker に DB を更新させない。依頼が質問だけなら、許可された照会を行い、更新・起動・送信をせずに回答する。未完了案件と次の作業を尋ねられた場合は、指定された管理 CLI で `pending 製品` の一覧を取得し、対象ごとに同じ CLI の `show 製品 番号` で詳細を確認する。状態、割当記録の有無、記録された次の作業を区別して伝える。作業開始時は許可範囲、完了条件、実行上限を確かめる。
 
 1. **重複防止**　タスク番号が既知なら `show 製品 番号`、不明なら `pending 製品` で再開候補を調べる。pending の waiting はタスクの確認待ちを示す。別件と明確な行はそのまま残し、新規依頼を進める。同じ依頼の候補だけ show で対象、dispatches、placement.checks を照合し、同じ依頼なら既存の番号を使う。受入前は割当記録が 0 件でも Worker が動いている場合がある。対象が曖昧、起動状況が不明、または対象に未報告の割当がある場合は起動しない。新規の作業依頼で同じ案件がなければ、一覧の確認だけで終了せず、続けて `targets 製品` で登録先とモデルを取得し、第 2 項に進む。登録先はこの照会で確認する。
 2. **準備**　新規に Worker を使う場合は次のコマンドを 1 回実行する。各引数は個別に引用する。単体 Git は登録済みの絶対パスを使う。既存 Task Folder は共通ルートの後ろに、許可された元の Git の絶対パスを全件並べる。対象外の Git を追加しない。
@@ -40,23 +44,30 @@ prepare Atlas Orca実行ファイル codex low 件名 許可範囲 完了条件 
 | 終了 0、standby=true、ready=false、共通ルートが resource_server_mismatch、子が全件 LISTED | 共通ルートの照会失敗を記録し、待機だけの Worker を 1 件起動する。子が 1 件でも同じ。 |
 | 上記以外、子の不足、応答不明 | 起動しない。 |
 
-どちらの起動行でも check-worker の proceed まで本依頼を渡さない。固定必須、初回推論禁止、別製品、Copilot はこの手順の対象外。
+固定必須、初回推論禁止、別製品、Copilot はこの手順の対象外。
 
 試験の Bot・Worker は GPT-6 Luna / Low。通常は製品の登録モデルと準備時の強度を使う。セレクターは prepare の返却値。新規の専用 Worker に本依頼や機密情報を渡さない。初回の指示例は「このターンは待機のみ。ファイル操作・ツール・子の作成・完了報告は禁止。待機中とだけ応答し、担当 Bot の指示を待つ」。待機は指示であり、実行を遮断する機能ではない。
 
 ```text
 orca orchestration worker-start --worktree セレクター --agent codex --model gpt-6-luna --effort low --spec 待機指示 --environment local --full --json
-check-worker 製品 番号 版 Orca実行ファイル Dispatch Run
 ```
 
-起動成功・ready と待機の応答を確認してから、起動応答の Dispatch と Run で照合する。待機直後に「Worker stopped without reporting」と表示されても、通知だけで停止や完了を判断しない。check-worker が同じ Dispatch の現在の状態を照会する。通知を理由に起動や送信を繰り返さない。初回、停止後、再作成後とも直前の revision を使う。照合コマンドは判断を保存する。Orca の操作は担当 Bot が次の表に従い一度だけ行う。
+起動成功・ready と待機の応答を確認してから、起動応答の Dispatch と Run で照合する。待機直後に「Worker stopped without reporting」と表示されても、通知だけで停止や完了を判断しない。check-worker が同じ Dispatch の現在の状態を照会する。通知を理由に起動や送信を繰り返さない。
+
+```powershell
+& $node $tool check-worker $product $id $revision $orcaExe $dispatch $run
+```
+
+`$product` は担当製品名、`$id` は SQLite の案件番号、`$revision` は照合直前の版、`$orcaExe` は指定された Orca 実行ファイル、`$dispatch` と `$run` は起動応答の Dispatch ID と Run ID。初回、停止後、再作成後とも直前の版を使う。
+
+check-worker の JSON を取得し、`& $node $tool show $product $id` で保存した判断を読み返す。`show` の `revision` が check-worker の返却した `revision` と一致し、`placement.checks` の最新要素の `action` が JSON の `action` と、`dispatch`、`run`、`task` が今回の起動応答と一致した場合だけ、次の表に従う。本依頼を送れるのは、これらの一致を確認し、両方の `action` が `proceed` の場合だけ。
 
 | action | 次の操作 |
 |---|---|
 | proceed | 待機中の同じ Dispatch にだけ、作業内容・禁止事項・完了報告の指示を送る。 |
 | stop | 本依頼は送らない。今回作成した専用 Worker で、他の作業や補助 Worker がなく、停止権限があることを確認して停止。成功応答と残留なしを確認後、同じ Dispatch で check-worker を再実行する。 |
 | replace | 初回の停止確認後のみ。残りの起動枠と Git 無変更を確認し、同じ Run・Task に新規 Worker を一度だけ作る。再度 check-worker を実行する。 |
-| hold、エラー、応答不明 | 作業送信・再作成をせず人に報告する。対象と実行状況だけを確認する。 |
+| hold、エラー、応答が空・不明、照合不一致 | 作業送信・再作成・再試行をせず保留し、人に報告する。対象と実行状況だけを確認する。 |
 
 ```text
 orca orchestration send --to dispatch:対象Dispatch --delivery immediate --subject 作業開始 --body 作業指示 --environment local --json
@@ -66,7 +77,7 @@ orca orchestration worker-start --run Run --task 元のTask --retry-of 停止済
 
 上の各行は順に実行しない。該当する操作だけを選ぶ。送信拒否時に通常配信へ切り替えない。停止要求の発行だけで再作成しない。OS の強制終了、端末の一括終了、既存端末の再利用、別 Task での再試行は禁止。2 件目も不一致なら停止して報告する。上限 1 件の試験では再作成できない。
 
-4. **本依頼と完了報告**　proceed のとき、作業と報告方法を一つの本文にまとめて送る。待機指示の制限は待機ターン限り。本依頼には対象、比較する二つの値の取得方法、完了条件、禁止事項を明記する。比較する値や判定を先に教えない。
+4. **本依頼と完了報告**　第 3 項で `proceed` と記録の一致を確認した場合だけ、作業と報告方法を一つの本文にまとめて送る。待機指示の制限は待機ターン限り。本依頼には対象、比較する二つの値の取得方法、完了条件、禁止事項を明記する。比較する値や判定を先に教えない。
 
 Bot は起動応答と照合履歴から今回の Orca の Task ID と Dispatch ID を確認し、下の「対象Task」「対象Dispatch」を実値に置き換えてから本依頼を送る。SQLite の案件番号や Run ID は使わない。どちらかが不明なら送信を保留する。
 
@@ -80,9 +91,13 @@ Client の HEAD 照合なら次を使う。Task Folder では対象メンバー�
 
 5. **受入**　起動応答の Dispatch を保持する。完了通知を待ち、送信元、対象、報告内容、Git、成果物を照合する。Orca の成功だけで受け入れない。担当範囲だけの Run で、今回の割当が未記録かつ完了条件をすべて満たす場合は次を使う。Run と通知番号を人間に転記させない。
 
-```text
-accept 製品 番号 版 Orca実行ファイル Dispatch 報告要約 受入結果 根拠
+```powershell
+& $node $tool accept $product $id $revision $orcaExe $dispatch $report $result $evidence
 ```
+
+`$revision` は受入直前に `show` で確認した現在版。`$report` は報告要約、`$result` は受入結果、`$evidence` は根拠。それぞれ別の引数で渡す。
+
+accept 後は `& $node $tool show $product $id` で読み返す。`status` が `completed` で、`dispatches` に今回の Dispatch・Run・Task に対応する割当と完了通知に対応する報告を確認できた場合だけ、受入完了とする。確認できなければ再試行せず保留する。
 
 **報告が不足したとき**　通常の返信、アイドル表示、通知の成功だけでは完了にしない。同じ Dispatch の `orca orchestration worker-show --dispatch 対象Dispatch --environment local --full --json` と、閲覧を許可された専用 Run の `orca orchestration inbox --run Run --environment local --full --json` を読み、対応する worker_done、送信元、Task、結果、報告本文を確かめる。proceed 済みの check-worker を再実行しない。
 
