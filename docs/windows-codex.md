@@ -46,6 +46,8 @@ if ($LASTEXITCODE -ne 0) { throw '作業場所の照会失敗' }
 2. 受入済みなら `placement.checks` の最後の `proceed` と `dispatches` の該当行を確認します。`dispatch` と `run` は同名の欄、照合履歴の `task` は割当の `orcaTask` と比較します。割当の `task` は SQLite の案件番号です。
 3. `worker-show` が `runtime_unavailable` を返した場合、現在の状態は未確認です。保存済みの受入結果は保持します。未受入なら完了・追送・再起動をせず、接続が戻ってから同じ Dispatch だけを照合します。
 
+接続だけを切り分けるには、同じ Orca 実行ファイルで `& $orcaExe status --environment local --json` を実行します。終了 0、`ok: true` でも、`app.running` と `runtime.reachable` がともに false なら接続を確認できていません。プロセス名だけで使用中の本体や作業の有無を判断せず、別の配布先への切り替えや強制終了を避けてください。
+
 ## 共通ルートのモデル候補照会
 
 [Linux では 1.4.324 でも再現](validation-results.md)しました。SQLite に対象が登録済みなら [一括診断](model-check.md) を使えます。診断のために既存の Windows 試験領域を再登録しません。
