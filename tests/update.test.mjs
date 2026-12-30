@@ -63,6 +63,7 @@ function fixture(t, { oldUpdater = true, oldMissing = [], realTools = false } = 
   for (const file of essentials) {
     if ((file !== 'tools/update.mjs' || oldUpdater) && !oldMissing.includes(file)) put(source, file);
   }
+  put(source, 'docs/bot.md');
   if (realTools) {
     for (const file of ['tools/workspace.mjs', 'dist/workspace.mjs', 'dist/worker-record.mjs',
       'tools/update.mjs', 'tools/init.mjs', lockModule, ...runtimeFiles, 'dist/init.mjs', 'dist/catalog.mjs',
@@ -517,6 +518,8 @@ test('初期化の中止・入力エラー・ドライランはロックを解�
   assert.ok(!existsSync(f.privateRoot));
 });
 
+const manualDiff = 'git --no-pager --no-replace-objects diff --no-ext-diff --no-textconv --no-renames';
+
 test('テンプレートの更新・巻き戻し・再更新で旧版から使う個人設定と作業票を保持する', (t) => {
   const f = overlapFixture(t);
   const init = f.runNode(f.initializer(), f.input + 'yes\n');
@@ -532,11 +535,14 @@ test('テンプレートの更新・巻き戻し・再更新で旧版から使�
   for (const file of ['workspace/PROJECT', 'workspace/REPOSITORIES', 'workspace/TASK', 'bot/SOUL']) {
     put(f.source, `templates/${file}.md`, '新版の架空テンプレート\n');
   }
+  put(f.source, 'docs/bot.md', '新版の架空の Bot 運用指示\n');
   const latest = f.publish();
   for (const [args, expected] of [[['--check'], f.old], [[], latest], [['--rollback'], f.old], [[], latest]]) {
     const result = f.runNode(f.updater(args));
     assert.equal(result.status, 0, result.stderr);
     assert.equal(f.head(), expected);
+    const [from, to] = args[0] === '--rollback' ? [latest, f.old] : [f.old, latest];
+    assert.ok(result.stdout.split(/\r?\n/).includes(`${manualDiff} ${from} ${to} -- docs/bot.md templates/`));
     assert.deepEqual(snapshot(), before);
   }
 });
@@ -544,6 +550,7 @@ test('テンプレートの更新・巻き戻し・再更新で旧版から使�
 test('確認はチェックアウトせず、更新と再実行は正確な差分を表示する', (t) => {
   const f = fixture(t);
   put(f.source, 'templates/bot/SOUL.md', '改訂版\n');
+  put(f.source, 'templates/bot/Example & Draft.md', '架空の下書き\n');
   put(f.source, 'docs/update.md', '更新手順\n');
   put(f.source, 'tools/extra.mjs', 'throw new Error("must not run");\n');
   const latest = f.publish();
@@ -554,12 +561,43 @@ test('確認はチェックアウトせず、更新と再実行は正確な差�
   assert.match(f.logs.join('\n'), /テンプレート.*templates\/bot\/SOUL\.md/s);
   assert.match(f.logs.join('\n'), /文書.*docs\/update\.md/s);
   assert.match(f.logs.join('\n'), /コード.*tools\/extra\.mjs/s);
+  const diff = f.logs.find((line) => line.startsWith('git '));
+  assert.equal(diff, `${manualDiff} ${f.old} ${latest} -- templates/`);
+  const patch = git(f.repo, ...diff.split(' ').slice(1));
+  assert.match(patch, /templates\/bot\/SOUL\.md/);
+  assert.match(patch, /templates\/bot\/Example & Draft\.md/);
+  assert.doesNotMatch(patch, /templates\/workspace\/|docs\/|tools\//);
+  assert.equal(f.logs.at(-1), `node ./tools/update.mjs --expect ${latest}`);
   f.run();
   assert.equal(f.head(), latest);
   assert.equal(f.branch(), 'main');
   f.run();
   assert.equal(f.head(), latest);
   assert.match(f.logs.at(-1), /変更なし/);
+});
+
+test('削除された Bot 運用指示も確認・更新・巻き戻しで実際の差分の向きを案内する', (t) => {
+  const f = fixture(t);
+  rmSync(join(f.source, 'docs/bot.md'));
+  put(f.source, 'docs/update.md', '更新手順\n');
+  const latest = f.publish();
+
+  for (const [args, from, to, expected, header] of [
+    [['--check'], f.old, latest, f.old, 'deleted file mode'],
+    [['--expect', latest], f.old, latest, latest, 'deleted file mode'],
+    [['--rollback'], latest, f.old, f.old, 'new file mode'],
+  ]) {
+    f.logs.length = 0;
+    f.run(...args);
+    assert.equal(f.head(), expected);
+    assert.equal(existsSync(join(f.repo, 'docs/bot.md')), expected === f.old);
+    const diff = f.logs.find((line) => line.startsWith('git '));
+    assert.equal(diff, `${manualDiff} ${from} ${to} -- docs/bot.md`);
+    const patch = git(f.repo, ...diff.split(' ').slice(1));
+    assert.ok(patch.includes(header));
+    assert.doesNotMatch(patch, /docs\/update\.md|templates\//);
+    assert.match(f.logs.join('\n'), /配布版の切り替え後、.*必要な箇所だけ手動で反映.*自動上書きは行いません/);
+  }
 });
 
 test('ロック導入前の版へもオフラインで一度だけ巻き戻し、次回更新で main に復帰する', (t) => {
@@ -927,14 +965,17 @@ test('main だけを取得し、別のブランチや main のタグを追跡し
   assert.equal(git(f.repo, 'for-each-ref', 'refs/remotes/origin/other', 'refs/tags'), '');
 });
 
-test('確認で表示した完全 SHA を指定して、その版へ更新できる', (t) => {
+test('通常の文書更新は追加確認が不要で、表示した完全 SHA を指定して更新できる', (t) => {
   const f = fixture(t);
   put(f.source, 'README.md', '二版\n');
   const latest = f.publish();
   f.run('--check');
   const line = f.logs.at(-1);
   assert.equal(line, `node ./tools/update.mjs --expect ${latest}`);
+  assert.doesNotMatch(f.logs.join('\n'), /^git |手動で反映/m);
+  f.logs.length = 0;
   f.run(...line.split(' ').slice(2));
+  assert.doesNotMatch(f.logs.join('\n'), /^git |手動で反映/m);
   assert.equal(f.head(), latest);
   assert.equal(f.branch(), 'main');
   assert.equal(readFileSync(join(f.repo, 'README.md'), 'utf8'), '二版\n');

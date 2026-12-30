@@ -273,13 +273,21 @@ function runInClone(args, cwd, dotGit, repoUrl, output, { diagnosis, expected, f
   function summarize(from, to) {
     if (from === to) return output('変更なし。');
     const changes = records(git('diff', '--name-status', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', from, to, '--'));
+    const paths = new Set();
     output(`版: ${from} → ${to}`);
     for (let i = 0; i < changes.length; i += 2) {
       const [action, file] = changes.slice(i, i + 2);
-      const kind = file.startsWith('templates/') ? 'テンプレート（SOUL 含む）'
+      const isTemplate = file.startsWith('templates/');
+      if (file === 'docs/bot.md') paths.add('docs/bot.md');
+      if (isTemplate) paths.add('templates/');
+      const kind = isTemplate ? 'テンプレート（SOUL 含む）'
         : /^(?:docs\/|.*\.md$)/i.test(file) ? '文書' : 'コード・その他';
       output(`${kind}: ${action} ${JSON.stringify(file)}`);
     }
+    if (!paths.size) return;
+    output('Bot 規則・テンプレートの差分は、配布フォルダで次のコマンドを実行して確認できます。');
+    output(`git --no-pager --no-replace-objects diff --no-ext-diff --no-textconv --no-renames ${from} ${to} -- ${[...paths].join(' ')}`);
+    output('配布版の切り替え後、既存の Bot 設定や台帳に必要な箇所だけ手動で反映してください。自動上書きは行いません。');
   }
 
   const previous = optionalOid(PREVIOUS);
