@@ -140,23 +140,75 @@ test('ブラウザ専用の読取 API は認証、更新検知、絞り込みを
     assert.equal((await fetch(api,{headers,method:'POST'})).status,403);
     const first=await (await fetch(api,{headers})).json();
     assert.equal(first.total,1);
-    const version=api+'version='+first.version;
+    ok('task','Atlas','追加','Server','受入基準','ログを照合');
+    const search=async q=>(await fetch(api+new URLSearchParams({q}),{headers})).json();
+    for (const term of ['ログを照合','受入基準','server']) {
+      const found=await search(term);
+      assert.deepEqual(found.tasks.map(t=>t.title),['追加']);
+      assert.deepEqual(found.counts,[{status:'active',n:1}]);
+    }
+    assert.deepEqual((await search('該当なし')).counts,[]);
+    const version=api+'version='+(await search('')).version;
     assert.equal((await fetch(version,{headers})).status,204);
     ok('complete','Atlas','1','1','完了','確認');
-    assert.equal((await (await fetch(version,{headers})).json()).tasks[0].status,'completed');
-    assert.equal((await (await fetch(api+'status=active',{headers})).json()).total,0);
+    assert.equal((await (await fetch(version,{headers})).json()).tasks.find(t=>t.id===1).status,'completed');
+    assert.equal((await (await fetch(api+'status=active&q=client',{headers})).json()).total,0);
   } finally { viewer.kill(); await once(viewer,'exit'); }
 });
 
 test('対話設定と一括試験は別の領域で動き、試験は復元まで確認する',t=>{
   const {root,env,tool}=fixture(t);
-  const setup=spawnSync(process.execPath,[tool,'setup'],{env:{...env,OWC_HOME:join(root,'Other')},
-    input:'Atlas\nvendor/model\nyes\n',encoding:'utf8',timeout:15000});
+  const home=join(root,'Other');
+  const setup=spawnSync(process.execPath,[tool,'setup'],{env:{...env,OWC_HOME:home},
+    input:'Atlas/Client\nAtlas\ndefault\nvendor/model\nyes\n',encoding:'utf8',timeout:15000});
   assert.equal(setup.status,0,setup.stderr);
+  assert.match(setup.stderr,/製品名.*例 Atlas/);
+  assert.match(setup.stderr,/Worker モデル ID.*形式例 vendor\/model/);
+  assert.equal(setup.stdout.match(/製品名（空行で中止）/g).length,2);
+  assert.equal(setup.stdout.match(/Worker モデル ID（空行で中止）/g).length,2);
+  const template=fileURLToPath(new URL('../templates/sqlite/SOUL.md',import.meta.url));
+  assert.ok(setup.stdout.includes(realpathSync.native(template)));
+  assert.deepEqual(setup.stdout.split('\n').filter(line=>line.startsWith('- ')),[
+    '- 担当製品 `$product` = `Atlas`',
+    '- 保存先 = `'+home+'`',
+    '- Node.js `$node` = `'+process.execPath+'`',
+    '- 管理 CLI `$tool` = `'+realpathSync.native(tool)+'`'
+  ]);
+  assert.match(setup.stdout,/docs\/workspace\.md の register.*docs\/bot\.md/);
   assert.match(setup.stdout,/\{"product":"Atlas"\}\s*$/);
   const trial=spawnSync(process.execPath,[join(tool,'..','workspace-trial.mjs')],{env,encoding:'utf8',timeout:30000});
   assert.equal(trial.status,0,trial.stderr);
   assert.match(trial.stdout,/復元に合格/);
+});
+
+test('対話設定の空行・EOF・確認の拒否と重複時の案内を検査する',async t=>{
+  const {root,env,tool,ok}=fixture(t);
+  const {existsSync}=await import('node:fs');
+  const home=join(root,'Other');
+  const setup=(input,env)=>spawnSync(process.execPath,[tool,'setup'],{env,input,encoding:'utf8',timeout:15000});
+  for (const input of ['', 'Atlas/Client\n\n', 'Beacon\n', 'Beacon\ndefault\n\n',
+    'Beacon\nvendor/model\n', 'Beacon\nvendor/model\nno\n']) {
+    const result=setup(input,{...env,OWC_HOME:home});
+    assert.equal(result.status,0,result.stderr);
+    assert.doesNotMatch(result.stdout,/製品を登録しました|\{"product":/);
+    assert.equal(existsSync(home),false);
+  }
+  const duplicate=setup('Atlas\nvendor/other\nyes\n',env);
+  assert.equal(duplicate.status,1,duplicate.stderr);
+  assert.match(duplicate.stderr,/登録済み.*targets.*register/);
+  assert.doesNotMatch(duplicate.stdout,/SOUL|元 Git ルート|\{"product":/);
+  assert.equal(ok('targets','Atlas').model,'vendor/model');
+});
+
+test('対話設定で制御文字を含むパスを貼り付け用に出さない',{skip:process.platform==='win32'},t=>{
+  const {root,env,tool}=fixture(t);
+  const home=join(root,'Private\n\u001b[2J');
+  const setup=spawnSync(process.execPath,[tool,'setup'],{env:{...env,OWC_HOME:home},
+    input:'Beacon\nvendor/model\nyes\n',encoding:'utf8',timeout:15000});
+  assert.equal(setup.status,0,setup.stderr);
+  assert.match(setup.stdout,/設定欄は手動で記入/);
+  assert.doesNotMatch(setup.stdout,/\u001b|^- /m);
+  assert.match(setup.stdout,/\{"product":"Beacon"\}\s*$/);
 });
 
 test('対話設定は明示確認した場合だけ元 Git を登録し、照会失敗後は register で再開できる',
@@ -191,6 +243,7 @@ console.log(JSON.stringify({ok:true,result:{worktree}}));`,{mode:0o700});
     ]) {
       const cancelled=setup(product,answers);
       assert.equal(cancelled.status,0,cancelled.stderr);
+      assert.match(cancelled.stdout,/docs\/workspace\.md の register.*docs\/bot\.md/);
       assert.deepEqual(ok('targets',product),{product,model:'vendor/model',paths:[],folderOnly:[]});
     }
     assert.equal(existsSync(calls),false);
@@ -206,6 +259,7 @@ console.log(JSON.stringify({ok:true,result:{worktree}}));`,{mode:0o700});
     assert.equal(failed.status,1,failed.stderr);
     assert.match(failed.stderr,/単体 Git の照会/);
     assert.match(failed.stderr,/製品は登録済み.*register コマンドだけを再実行/);
+    assert.match(failed.stdout,/^- 担当製品 `\$product` = `Horizon`$/m);
     assert.deepEqual(ok('targets','Horizon'),{product:'Horizon',model:'vendor/model',paths:[],folderOnly:[]});
     assert.deepEqual(queries(),[...lookups,lookups[0]]);
     ok('register','Horizon',orca,repo);

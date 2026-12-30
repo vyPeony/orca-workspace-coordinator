@@ -19,11 +19,16 @@ small,time{color:#50677e}span{padding:3px 10px;background:#e6efff;border-radius:
 .waiting{background:#fff1ce;color:#804c00}.completed{background:#dcf6ed;color:#116653}
 article,p{padding:15px 20px;margin:0;white-space:pre-wrap;overflow-wrap:anywhere}article{background:#f6f9fc}
 footer{justify-content:flex-end;margin:14px 0 28px}main{padding-bottom:60px}
+select{max-width:100%}nav button{min-width:7em}#repos p{overflow-wrap:anywhere}
+#notice{background:#fff1ce;color:#653e00;border-radius:9px;margin:12px 0}
+#hint{display:block;margin:-10px 0 12px}.next{width:100%;color:#635021;overflow-wrap:anywhere}
+@media(max-width:560px){nav button{flex:1 1 42%;padding:8px 12px}.row select{width:100%}summary strong{min-width:100%}}
 </style>
 <header><div><strong>◒ Orca <small> / </small> Workspace</strong><div id="live" role="status">接続中</div></div></header>
-<main><h1>作業状況</h1><nav></nav>
-<div class="row"><select aria-label="製品"></select><input type="search" placeholder="タスク名・対象・結果を検索" aria-label="検索"></div>
-<section id="tasks"></section><footer><small id="count"></small><button id="prev">前へ</button><button id="next">次へ</button></footer>
+<main><h1>作業状況</h1><small id="hint">閲覧専用 · タスクを開くと詳細を確認できます。終了は起動した端末で Ctrl+C。</small>
+<p id="notice" role="alert" hidden></p><nav aria-label="状態で絞り込み"></nav>
+<div class="row"><select aria-label="製品"></select><input type="search" placeholder="タスク名・対象・完了条件・次の作業・結果" aria-label="検索"><button id="clear">条件をクリア</button></div>
+<section id="tasks"></section><footer><small id="count" role="status"></small><button id="prev">前へ</button><button id="next">次へ</button></footer>
 <h2>登録リポジトリ</h2><section id="repos"></section></main>
 <script nonce="NONCE_VALUE">
 const $=s=>document.querySelector(s), el=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;return n};
@@ -31,8 +36,9 @@ const token=location.hash.slice(1), labels={'':'すべて',active:'進行中',wa
 let status='',offset=0,version='',generation=0,timer,last='';
 function reset(){offset=0;refresh()}
 function refresh(){generation++;version='';clearTimeout(timer);timer=setTimeout(poll,120)}
+$('#clear').onclick=()=>{status='';$('select').value='';$('input').value='';reset();$('input').focus()};
 $('select').onchange=reset;$('input').oninput=reset;
-$('#prev').onclick=()=>{offset-=30;refresh()};$('#next').onclick=()=>{offset+=30;refresh()};
+$('#prev').onclick=()=>{offset=Math.max(0,offset-30);refresh()};$('#next').onclick=()=>{offset+=30;refresh()};
 function assignment(d){
  const choice=(agent,model,effort)=>[agent,model,effort].filter(Boolean).join(' · ');
  const lines=['割当　'+d.dispatch];
@@ -47,6 +53,7 @@ function assignment(d){
  return [...lines,d.report||'報告待ち',d.acceptance,d.evidence].filter(Boolean).join('\n');
 }
 function render(data){
+ if(offset && !data.tasks.length){offset=Math.max(0,Math.ceil(data.total/30)-1)*30;refresh();return}
  const select=$('select'),product=select.value;
  select.replaceChildren(new Option('全製品',''),...data.products.map(p=>new Option(p.product+' · '+p.model,p.product)));select.value=product;
  $('nav').replaceChildren(...Object.entries(labels).map(([key,name])=>{
@@ -59,7 +66,10 @@ function render(data){
    const item=el('details',''),head=el('summary',''),badge=el('span',labels[t.status]);badge.className=t.status;
    item.id='task-'+t.id;item.open=open.has(item.id);
    head.append(badge,el('small',t.product),el('strong',t.title),el('time',new Date(t.updated).toLocaleString('ja-JP')));
-   item.append(head,el('article',['対象・許可範囲　'+t.scope,'完了条件　'+t.criteria,t.next&&'次の作業　'+t.next,t.result&&'結果　'+t.result,t.evidence&&'根拠　'+t.evidence].filter(Boolean).join('\n')));
+   if(t.status!=='completed'&&t.next){
+     const next=el('small','次の作業　'+t.next);next.className='next';head.append(next);
+   }
+   item.append(head,el('article',['対象・許可範囲　'+t.scope,'完了条件　'+t.criteria,t.status==='completed'&&t.next&&'次の作業　'+t.next,t.result&&'結果　'+t.result,t.evidence&&'根拠　'+t.evidence].filter(Boolean).join('\n')));
    if(t.placement){
      const {root,diagnosis,members}=t.placement;
      const lines=['準備時の作業場所　'+root,'モデル候補　'+diagnosis.common];
@@ -69,11 +79,16 @@ function render(data){
    for(const d of t.history)item.append(el('article',assignment(d)));
    tasks.append(item);
  }
- if(!data.tasks.length)tasks.append(el('p','該当するタスクはありません'));
- $('#count').textContent=data.total+' 件中 '+(data.tasks.length?offset+1:0)+'–'+(offset+data.tasks.length)+' 件';
+ if(!data.tasks.length){
+   const message=!data.products.length?'製品が未登録です。Setup.cmd で製品を登録してください。'
+     :status||$('input').value.trim()?'条件に合うタスクがありません。「条件をクリア」で全件に戻れます。'
+     :'タスクはまだありません。製品専用 Bot に作業を依頼すると、登録されたタスクがここに表示されます。';
+   tasks.append(el('p',message));
+ }
+ $('#count').textContent=!data.total?'0 件':data.total+' 件中 '+(data.tasks.length?offset+1:0)+'–'+(offset+data.tasks.length)+' 件';
  $('#prev').disabled=!offset;$('#next').disabled=offset+30>=data.total;
  $('#repos').replaceChildren(...data.repos.map(r=>el('p',r.product+'　'+r.path+(r.folderOnly?'（フォルダ限定・子の照会不可）':''))));
- if(!data.repos.length)$('#repos').append(el('p','登録はありません'));
+ if(!data.repos.length)$('#repos').append(el('p',data.products.length?'元 Git は未登録です。登録方法は docs/workspace.md を参照してください。':'製品の登録後に元 Git を追加できます。'));
 }
 async function poll(){
  const g=generation, live=$('#live');
@@ -83,9 +98,12 @@ async function poll(){
    if(!response.ok)throw Error();
    const data=response.status===204?null:await response.json();
    if(g!==generation)return;
-   if(data){render(data);version=data.version}
+   if(data){render(data);if(g!==generation)return;version=data.version}
+   $('#notice').hidden=true;
    last=new Date().toLocaleTimeString('ja-JP');live.textContent='● 接続中　'+last;live.className='ok';
- }catch{if(g===generation){version='';live.className='';live.textContent='更新停止　最終確認 '+(last||'なし')}}
+ }catch{if(g===generation){version='';live.className='';const notice=$('#notice');notice.hidden=false;
+   notice.textContent='自動再接続中です。表示は最新の条件や状態と異なる場合があります。端末を終了した場合は再起動し、新しい URL を開いてください。';
+   live.textContent='更新停止　最終確認 '+(last||'なし')}}
  finally{if(g===generation)timer=setTimeout(poll,1000)}
 }
 poll();

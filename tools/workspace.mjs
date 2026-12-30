@@ -310,24 +310,52 @@ async function main([op,product,...args]) {
   if (op==='setup') {
     requireInput(product===undefined);
     const {createInterface}=await import('node:readline');
+    const {isProjectId,isModelId,isSafeCell}=await import('../dist/init.mjs');
     const rl=createInterface({input:process.stdin,output:process.stdout});
     const lines=rl[Symbol.asyncIterator]();
     const ask=async prompt=>{
       process.stdout.write(prompt);
       return (await lines.next()).value?.trim();
     };
+    const askValid=async (prompt,valid,reason)=>{
+      for (;;) {
+        const value=await ask(prompt);
+        if (!value || valid(value)) return value;
+        console.error(reason);
+      }
+    };
     try {
-      console.log('SQLite 専用。旧台帳は読み込みません。保存先',home);
-      const name=await ask('製品名（空行で中止）> ');
+      console.log('SQLite 専用。旧台帳は読み込みません。'+(isSafeCell(home)?' 保存先 '+home:''));
+      const name=await askValid('製品名（空行で中止）> ',isProjectId,
+        '製品名は文字・数字・_・- で始めてください。続きには空白とピリオドも使えます。末尾のピリオドと予約名は使えません。例 Atlas');
       if (!name) return;
-      const model=await ask('Worker モデル ID > ');
-      const {isProjectId,isModelId}=await import('../dist/init.mjs');
-      requireInput(isProjectId(name) && model && isModelId(model));
+      const model=await askValid('Worker モデル ID（空行で中止）> ',value=>value.length<=8192 && isModelId(value),
+        'Worker モデル ID は半角英数字で始め、記号は ._:+@/- が使えます。空白や仮の値を避け、8192文字以内で入力してください。形式例 vendor/model');
+      if (!model) return;
       if (await ask('この製品を新規登録しますか（yes）> ')!=='yes') return;
       if (!existsSync(home)) await main(['init']);
-      const result=await main(['product',name,model]);
+      let result;
+      try { result=await main(['product',name,model]); }
+      catch(error) {
+        if (error.errcode!==1555) throw error; // SQLITE_CONSTRAINT_PRIMARYKEY
+        console.error('製品「'+name+'」は登録済みです。targets で登録モデルと元 Git を確認してください。元 Git の追加は docs/workspace.md の register、Bot の設定は docs/bot.md を参照してください。');
+        process.exitCode=1;
+        return;
+      }
+      const template=join(distribution,'templates','sqlite','SOUL.md');
+      const cli=join(distribution,'tools','workspace.mjs');
+      console.log('\n製品を登録しました。');
+      console.log('SQLite 版 SOUL ひな形',isSafeCell(template)?template:'配布フォルダ内の templates/sqlite/SOUL.md');
+      if ([home,process.execPath,cli].every(value=>isAbsolute(value) && isSafeCell(value))) {
+        console.log('製品専用 Bot の SOUL.md へひな形を統合し、設定欄の先頭4行を次の4行で置き換えてください。');
+        console.log('- 担当製品 `$product` = `'+name+'`');
+        console.log('- 保存先 = `'+home+'`');
+        console.log('- Node.js `$node` = `'+process.execPath+'`');
+        console.log('- 管理 CLI `$tool` = `'+cli+'`');
+      } else {
+        console.log('パスに貼り付けに適さない文字が含まれます。ひな形の設定欄は手動で記入してください。');
+      }
       try {
-        console.log('製品を登録しました。');
         const repo=await ask('単体照会できる元 Git ルートの絶対パス（空行で終了）> ');
         if (!repo) return result;
         const executable=await ask('Orca 実行ファイルの絶対パス（Windows は orca.exe、空行で終了）> ');
@@ -337,8 +365,10 @@ async function main([op,product,...args]) {
         console.log('元 Git を SQLite に登録しました。');
       } catch(error) {
         console.error(failure(error,'register'));
-        console.error('製品は登録済みです。元 Git の登録に失敗しました。原因を確認し、register コマンドだけを再実行してください。');
+        console.error('製品は登録済みです。元 Git の登録に失敗しました。原因と targets の登録済み Git を確認し、未登録の Git は register コマンドだけを再実行してください。');
         process.exitCode=1;
+      } finally {
+        console.log('\n元 Git の追加は docs/workspace.md の register、製品専用 Bot の設定は docs/bot.md を参照してください。');
       }
       return result;
     } finally { rl.close(); }

@@ -10,14 +10,15 @@ function snapshot(db,params) {
   const product=params.get('product')||'', status=params.get('status')||'', search=params.get('q')||'';
   const offset=Number(params.get('offset'));
   if (!Number.isSafeInteger(offset)||offset<0) throw new Error();
-  const filter=" WHERE (?='' OR product=?) AND (?='' OR status=?) AND instr(lower(title||' '||scope||' '||result),lower(?))>0";
-  const args=[product,product,status,status,search];
+  const match=" WHERE (?='' OR product=?) AND instr(lower(title||' '||scope||' '||criteria||' '||next||' '||result),lower(?))>0";
+  const args=[product,product,search.trim()];
+  const filter=match+" AND (?='' OR status=?)";
   db.exec('BEGIN');
   try {
     const products=db.prepare('SELECT product,model FROM products ORDER BY product').all();
-    const counts=db.prepare("SELECT status,count(*) AS n FROM tasks WHERE ?='' OR product=? GROUP BY status").all(product,product);
-    const total=db.prepare('SELECT count(*) AS n FROM tasks'+filter).get(...args).n;
-    const tasks=db.prepare('SELECT * FROM tasks'+filter+' ORDER BY updated DESC,id DESC LIMIT 30 OFFSET ?').all(...args,offset);
+    const counts=db.prepare('SELECT status,count(*) AS n FROM tasks'+match+' GROUP BY status').all(...args);
+    const total=counts.reduce((n,c)=>n+(!status||status===c.status?c.n:0),0);
+    const tasks=db.prepare('SELECT * FROM tasks'+filter+' ORDER BY updated DESC,id DESC LIMIT 30 OFFSET ?').all(...args,status,status,offset);
     const history=db.prepare(historyQuery(hasContext(db),true));
     const placement=hasPlacements(db)?db.prepare('SELECT snapshot FROM task_placements WHERE task=?'):null;
     for (const task of tasks) {
