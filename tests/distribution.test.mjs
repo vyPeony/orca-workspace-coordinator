@@ -7,10 +7,13 @@ import { test } from 'node:test';
 
 const templates = fileURLToPath(new URL('../templates/workspace/', import.meta.url));
 const example = fileURLToPath(new URL('../examples/Atlas/', import.meta.url));
+const repository = fileURLToPath(new URL('../', import.meta.url));
+const sqliteSoul = 'templates/sqlite/SOUL.md';
 const ledgers = ['PROJECT.md', 'REPOSITORIES.md'];
 const task = 'Tasks/active/TASK-001-status-banner.md';
 const decision = 'Decisions/DECISION-001-status-source.md';
 const readMarkdown = (root, file) => readFile(join(root, file), 'utf8');
+const inlineLinks = /\[[^\]\r\n]+\]\(\s*(?:<([^>\r\n]+)>|([^\s)]+))[^\r\n)]*\)/g;
 
 function tableRows(markdown) {
   return markdown.split(/\r?\n/).filter((line) => line.startsWith('|'))
@@ -26,8 +29,8 @@ function projectValue(markdown, field) {
 async function checkLinks(root, file, required = []) {
   const markdown = await readMarkdown(root, file);
   const targets = new Set();
-  // 配布台帳で使うインライン Markdown リンクのファイル部分を検査する。
-  for (const [, bracketed, bare] of markdown.matchAll(/\[[^\]\r\n]+\]\(\s*(?:<([^>\r\n]+)>|([^\s)]+))[^\r\n)]*\)/g)) {
+  // インライン Markdown リンクのファイル部分を検査する。
+  for (const [, bracketed, bare] of markdown.matchAll(inlineLinks)) {
     const href = bracketed ?? bare;
     if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(href)) continue;
     const path = decodeURIComponent(href.split(/[?#]/, 1)[0]);
@@ -95,4 +98,42 @@ test('Atlas の作業経路を台帳・タスク票・判断票の実リンク�
   await checkLinks(example, 'ARCHITECTURE.md', ledgers);
   await checkLinks(example, task, [...ledgers, decision]);
   await checkLinks(example, decision, [ledgers[0], task]);
+});
+
+test('SQLite 版 SOUL を案内からたどり単独で配布できる', async () => {
+  for (const guide of ['README.md', 'docs/bot.md', 'docs/windows-codex.md']) {
+    await checkLinks(repository, guide, [sqliteSoul]);
+  }
+
+  const soul = await readMarkdown(repository, sqliteSoul);
+  const referenceLinks = /^ {0,3}\[[^\]\r\n]+\]:\s*(?:<([^>\r\n]+)>|(\S+))/gm;
+  for (const [, bracketed, bare] of [...soul.matchAll(inlineLinks), ...soul.matchAll(referenceLinks)]) {
+    const href = bracketed ?? bare;
+    assert.ok(href.startsWith('#'), `SQLite 版 SOUL の外部参照 ${href}`);
+  }
+  assert.doesNotMatch(soul, /\b(?:PROJECT|REPOSITORIES)\.md\b/i);
+
+  const body = soul.replace(/^ {0,3}#{1,6}\s.*$/gm, '');
+  for (const command of ['show', 'pending', 'targets', 'prepare', 'check-worker', 'progress', 'accept']) {
+    assert.match(body, new RegExp(`\\b${command} \\$product\\b`), command);
+  }
+  for (const command of ['worker-start', 'worker-show', 'worker-stop', 'inbox', 'send']) {
+    assert.ok(body.includes(`orchestration ${command} `), command);
+  }
+  for (const action of ['proceed', 'stop', 'replace', 'hold']) {
+    assert.match(body, new RegExp(`(?<![\\w-])${action}(?![\\w-])`), action);
+  }
+  for (const [concept, pattern] of [
+    ['利用者が伝える作業依頼', /作業内容|作業依頼/],
+    ['送信前の照合', /送信前|送る前/],
+    ['今回の割当の照合', /\bplacement\.checks\b/],
+    ['待機', /待機/],
+    ['打ち切り', /期限|打ち切り/],
+    ['無応答の扱い', /無応答|応答(?:なし|がない)/],
+    ['再作成時の元の割当', /--retry-of\b/],
+    ['正式な完了報告', /--type worker_done\b/],
+    ['利用者への報告', /利用者に(?:報告|伝え)/],
+  ]) {
+    assert.match(body, pattern, concept);
+  }
 });

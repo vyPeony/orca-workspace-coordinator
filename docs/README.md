@@ -1,14 +1,14 @@
 # SQLite 版ガイド
 
 1. [導入と更新](../README.md) から始める。
-2. [SQLite の登録・閲覧・復旧](workspace.md) と [製品 Bot の運用指示書](bot.md) を使う。
+2. [SQLite の登録・閲覧・復旧](workspace.md) と [製品 Bot の運用指示書](bot.md) を使う。初回に [SQLite 版の SOUL ひな形](../templates/sqlite/SOUL.md) を、既存の個人設定を上書きせず専用 Bot の `SOUL.md` に手動で統合する。以降は「Client の現在のブランチを確認して」のように具体的な依頼だけを送る。ひな形の更新時は差分を手動で確認する。
 3. [モデルの診断](model-check.md)、[Windows と Codex の統合試験](windows-codex.md)、[実測と制約](validation-results.md) を確認する。
 
 [共通 DB の設計判断](decisions/002-shared-sqlite.md) · [Orca の調査](research.md) · [更新と巻き戻し](update.md)
 
 ## 旧 Markdown 版の資料
 
-以下は過去の方式の参照用。現行の製品登録や Bot 設定には使用しない。
+以下は過去の方式の参照用。現行の製品登録や Bot 設定には使用しない。`templates/bot/SOUL.md` と `check-bot-rules` は旧 Markdown 専用。
 
 | 知りたいこと | 解説 | 実際に使うもの |
 | --- | --- | --- |
