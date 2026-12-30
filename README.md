@@ -23,14 +23,14 @@ Windows 11・Orca 1.4.325・Codex の実機試験で、単体 Git と複数 Git 
 旧 Markdown 台帳は読み込みません。旧ファイルを残したまま新規に開始します。旧 Bot 規則の台帳更新指示は SQLite に対応していないため、そのまま適用しないでください。
 
 1. **`Trial.cmd` をダブルクリック**します。一時領域に架空の SQLite DB と Git 3 件を作成し、同時更新、報告、完了、復元を検査してから閲覧画面を開きます。Atlas の完了案件と Beacon の確認待ち案件が表示されます。Orca への登録、通信を伴うモデル照会、Worker 起動は行いません。[Windows と Codex の試験手順](docs/windows-codex.md)
-2. **`Setup.cmd` で製品名と要求モデルを登録**します。Git はこの時点では未登録です。実効モデルの確認や自律起動の許可は含みません。
-3. **元の Git を登録し、製品 Bot を設定**します。[SQLite の操作・復元手順](docs/workspace.md)と[製品 Bot の運用指示書](docs/bot.md)を参照してください。
+2. **`Setup.cmd` で製品名と要求モデルを登録**します。続けて、Orca で単体照会できる元 Git を1件登録できます。元 Git と `orca.exe` の絶対パスを入力し、照会と SQLite への登録に `yes` で同意すると実行します。空行または入力終了で製品登録だけを完了できます。元 Git の登録に失敗した場合は、原因を確認して `register` だけを再実行します。実効モデルの確認や自律起動の許可は含みません。
+3. **必要な元 Git を SQLite に登録し、製品 Bot を設定**します。[SQLite の操作・復元手順](docs/workspace.md)と[製品 Bot の運用指示書](docs/bot.md)を参照してください。
 4. **`Dashboard.cmd` で全製品のタスクを閲覧**します。
 
 | 操作 | Windows | 配布フォルダでの同等のコマンド |
 | --- | --- | --- |
 | 架空データの試験 | `Trial.cmd` | `node tools/workspace-trial.mjs --open` |
-| 製品名と要求モデルを登録 | `Setup.cmd` | `node tools/workspace.mjs setup` |
+| 製品名と要求モデルを登録し、必要に応じて元 Git を1件登録 | `Setup.cmd` | `node tools/workspace.mjs setup` |
 | 全製品を閲覧 | `Dashboard.cmd` | `node tools/workspace.mjs dashboard --open` |
 | 配布物を更新 | `Update.cmd` | `node tools/update.mjs` |
 | 配布物を巻き戻す | `Rollback.cmd` | `node tools/update.mjs --rollback` |

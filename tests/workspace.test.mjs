@@ -151,13 +151,66 @@ test('ブラウザ専用の読取 API は認証、更新検知、絞り込みを
 test('対話設定と一括試験は別の領域で動き、試験は復元まで確認する',t=>{
   const {root,env,tool}=fixture(t);
   const setup=spawnSync(process.execPath,[tool,'setup'],{env:{...env,OWC_HOME:join(root,'Other')},
-    input:'Atlas\nvendor/model\nyes\n',encoding:'utf8'});
-  assert.equal(setup.status,0);
-  assert.match(setup.stdout,/"product":"Atlas"/);
+    input:'Atlas\nvendor/model\nyes\n',encoding:'utf8',timeout:15000});
+  assert.equal(setup.status,0,setup.stderr);
+  assert.match(setup.stdout,/\{"product":"Atlas"\}\s*$/);
   const trial=spawnSync(process.execPath,[join(tool,'..','workspace-trial.mjs')],{env,encoding:'utf8',timeout:30000});
   assert.equal(trial.status,0,trial.stderr);
   assert.match(trial.stdout,/復元に合格/);
 });
+
+test('対話設定は明示確認した場合だけ元 Git を登録し、照会失敗後は register で再開できる',
+  {skip:process.platform==='win32'},async t=>{
+    const {root,env,tool,ok}=fixture(t);
+    const {existsSync,mkdirSync,readFileSync,writeFileSync}=await import('node:fs');
+    const repo=join(root,'Client App'), orca=join(root,'orca'), calls=join(root,'calls');
+    const selector='identity:wt2:local:client';
+    mkdirSync(join(repo,'.git'),{recursive:true});
+    writeFileSync(orca,`#!/usr/bin/env node
+require('node:fs').appendFileSync(${JSON.stringify(calls)},JSON.stringify(process.argv.slice(2))+'\\n');
+if (process.env.OWC_TEST_QUERY_FAILURE) {
+  console.log(JSON.stringify({ok:false}));
+  process.exit(1);
+}
+const worktree={repoId:'client',path:${JSON.stringify(repo)},isArchived:false,isBare:false,
+  address:{environment:'local',worktree:${JSON.stringify(selector)}}};
+console.log(JSON.stringify({ok:true,result:{worktree}}));`,{mode:0o700});
+
+    const setup=(product,answers,queryFailure='')=>{
+      const result=spawnSync(process.execPath,[tool,'setup'],{
+        env:{...env,OWC_TEST_QUERY_FAILURE:queryFailure},
+        input:[product,'vendor/model','yes',...answers,''].join('\n'),encoding:'utf8',timeout:15000
+      });
+      assert.ifError(result.error);
+      assert.ok(result.stdout.trimEnd().endsWith(JSON.stringify({product})),result.stdout);
+      return result;
+    };
+    for (const [product,answers] of [
+      ['Beacon',['']], ['Comet',[repo,'']], ['Delta',[repo,orca,'no']],
+      ['Echo',[repo,orca]], ['Foxtrot',[repo,orca,'']]
+    ]) {
+      const cancelled=setup(product,answers);
+      assert.equal(cancelled.status,0,cancelled.stderr);
+      assert.deepEqual(ok('targets',product),{product,model:'vendor/model',paths:[],folderOnly:[]});
+    }
+    assert.equal(existsSync(calls),false);
+
+    const success=setup('Gemini',[repo,orca,'yes']);
+    assert.equal(success.status,0,success.stderr);
+    assert.deepEqual(ok('targets','Gemini').paths,[repo]);
+    const lookups=['path:'+repo,selector].map(address=>['worktree','show','--worktree',address,'--environment','local','--json']);
+    const queries=()=>readFileSync(calls,'utf8').trimEnd().split('\n').map(line=>JSON.parse(line));
+    assert.deepEqual(queries(),lookups);
+
+    const failed=setup('Horizon',[repo,orca,'yes'],'1');
+    assert.equal(failed.status,1,failed.stderr);
+    assert.match(failed.stderr,/単体 Git の照会/);
+    assert.match(failed.stderr,/製品は登録済み.*register コマンドだけを再実行/);
+    assert.deepEqual(ok('targets','Horizon'),{product:'Horizon',model:'vendor/model',paths:[],folderOnly:[]});
+    assert.deepEqual(queries(),[...lookups,lookups[0]]);
+    ok('register','Horizon',orca,repo);
+    assert.deepEqual(ok('targets','Horizon').paths,[repo]);
+  });
 
 test('Orca の限定照会で 2 件を一括登録し、重複時は先行した追加も戻す',{skip:process.platform==='win32'},async t=>{
   const {root,ok,reject}=fixture(t);
@@ -725,8 +778,78 @@ test('Bot の担当製品を指定すると別製品や管理操作を拒否す�
   reject('pending','Beacon');
   reject('task','Beacon','別件','範囲','条件','次手');
   reject('backup');
+  reject('setup');
   reject('register','Atlas','file','path');
   assert.equal(ok('pending','Atlas').tasks.length,1);
   delete env.OWC_PRODUCT;
   assert.deepEqual(ok('pending','Beacon').tasks,[]);
+});
+
+test('UTC の年越しを挟む日次控えと手動控えから未完了案件を再開する',t=>{
+  const {tool,env,root}=fixture(t);
+  const at=(now,home=env.OWC_HOME)=>{
+    const clock=`import { mock } from 'node:test';
+mock.timers.enable({apis:['Date'],now:Date.parse(${JSON.stringify(now)})});`;
+    return (...args)=>spawnSync(process.execPath,
+      ['--import',`data:text/javascript,${encodeURIComponent(clock)}`,tool,...args],
+      {env:{...env,OWC_HOME:home,TZ:'Pacific/Honolulu'},encoding:'utf8',timeout:15000});
+  };
+  const ok=(run,...args)=>{
+    const result=run(...args);
+    assert.equal(result.status,0,result.error?.message??result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const lastDay=at('2099-12-31T23:59:00Z');
+  const newYear='2100-01-01T00:01:00Z';
+  const firstDay=at(newYear);
+  const show=(run,id)=>ok(run,'show','Atlas',id);
+  const restore=(backup,folder)=>{
+    const home=join(root,folder);
+    ok(firstDay,'restore',backup,home);
+    return at(newYear,home);
+  };
+
+  const initial=ok(lastDay,'list','Atlas');
+  const waiting=ok(lastDay,'task','Atlas','集計の確認','集計','件数一致','担当者を確認');
+  const waitingId=String(waiting.id);
+  ok(lastDay,'progress','Atlas',waitingId,String(waiting.revision),'waiting','割当前の確認待ち');
+  const assignment=['dispatch-search','run-search','task-search','worker-search','vendor/model'];
+  const assigned=ok(lastDay,'dispatch','Atlas','1',String(initial.tasks[0].revision),...assignment);
+  const beforeRollover=[show(lastDay,'1'),show(lastDay,waitingId)];
+
+  ok(firstDay,'progress','Atlas',waitingId,String(beforeRollover[1].revision),'waiting','担当確定待ち');
+  ok(firstDay,'progress','Atlas','1',String(assigned.revision),'active','同じ割当の報告を確認');
+  const beforeRestore=[show(firstDay,'1'),show(firstDay,waitingId)];
+
+  const december=restore('2099-12-31.db','December');
+  assert.deepEqual(ok(december,'list','Atlas'),initial);
+  const january=restore('2100-01-01.db','January');
+  assert.deepEqual([show(january,'1'),show(january,waitingId)],beforeRollover);
+
+  const {backup}=ok(firstDay,'backup');
+  assert.match(backup,/^[a-f0-9-]{36}\.db$/);
+  const resumed=restore(backup,'Resumed');
+  const working=show(resumed,'1');
+  const other=show(resumed,waitingId);
+  assert.deepEqual([working,other],beforeRestore);
+  assert.equal(working.status,'active');
+  assert.deepEqual(working.dispatches.map(d=>[d.dispatch,d.run,d.orcaTask,d.message]),
+    [[assignment[0],assignment[1],assignment[2],null]]);
+  assert.equal(other.status,'waiting');
+  assert.deepEqual(other.dispatches,[]);
+
+  for (const task of [working,other]) {
+    const duplicate=resumed('dispatch','Atlas',String(task.id),String(task.revision),...assignment);
+    assert.equal(duplicate.status,1,duplicate.error?.message??duplicate.stderr);
+  }
+  assert.deepEqual([show(resumed,'1'),show(resumed,waitingId)],beforeRestore);
+  const report=ok(resumed,'receipt','Atlas','1',String(working.revision),assignment[0],
+    'message-search','検索結果を確認','受入可','試験結果が一致');
+  assert.equal(ok(resumed,'complete','Atlas','1',String(report.revision),'受入済み','試験結果が一致').status,'completed');
+  const done=show(resumed,'1');
+  assert.equal(done.status,'completed');
+  assert.deepEqual(done.dispatches.map(d=>[d.dispatch,d.message]),[[assignment[0],'message-search']]);
+  assert.deepEqual(show(resumed,waitingId),other);
+  assert.deepEqual(ok(resumed,'pending','Atlas').tasks.map(t=>t.id),[waiting.id]);
+  assert.deepEqual([show(firstDay,'1'),show(firstDay,waitingId)],beforeRestore);
 });

@@ -325,7 +325,22 @@ async function main([op,product,...args]) {
       requireInput(isProjectId(name) && model && isModelId(model));
       if (await ask('この製品を新規登録しますか（yes）> ')!=='yes') return;
       if (!existsSync(home)) await main(['init']);
-      return await main(['product',name,model]);
+      const result=await main(['product',name,model]);
+      try {
+        console.log('製品を登録しました。');
+        const repo=await ask('単体照会できる元 Git ルートの絶対パス（空行で終了）> ');
+        if (!repo) return result;
+        const executable=await ask('Orca 実行ファイルの絶対パス（Windows は orca.exe、空行で終了）> ');
+        if (!executable) return result;
+        if (await ask('Orca で元 Git を照会し、SQLite に登録しますか（yes、空行で終了）> ')!=='yes') return result;
+        await main(['register',name,executable,repo]);
+        console.log('元 Git を SQLite に登録しました。');
+      } catch(error) {
+        console.error(failure(error,'register'));
+        console.error('製品は登録済みです。元 Git の登録に失敗しました。原因を確認し、register コマンドだけを再実行してください。');
+        process.exitCode=1;
+      }
+      return result;
     } finally { rl.close(); }
   }
   if (op==='init') {
