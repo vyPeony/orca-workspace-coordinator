@@ -2,43 +2,191 @@
 <html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Orca · 作業状況</title>
 <style nonce="NONCE_VALUE">
-*{box-sizing:border-box}body{margin:0;background:#f4f6f9;color:#192e44;font:15px/1.65 system-ui,sans-serif}
-main,header>div{max-width:1160px;margin:auto;padding:0 4%}header{background:#10283f;color:white}
-header>div,nav,.row,summary,footer{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-header>div{min-height:68px;justify-content:space-between}header strong{font-size:21px;letter-spacing:1px}
-#live{color:#ffcf95;font-size:13px}#live.ok{color:#85ebc6}
-h1{font-size:26px;margin:30px 0 18px}h2{font-size:18px;margin-top:30px}
-nav button{flex:1;text-align:left;padding:14px 18px;border-top:3px solid #b5c4d4}
-nav button[aria-pressed=true]{border-color:#087869;color:#09675c;background:#edfcf7}
-b{display:block;font-size:27px}button,input,select,section{background:white;border:1px solid #d7dfe8;border-radius:9px;color:inherit;font:inherit}
-button,input,select{padding:8px 14px;cursor:pointer}button:hover{border-color:#148878}button:disabled{opacity:.45;cursor:default}
-input{flex:1;min-width:140px;cursor:text}.row{margin:22px 0 14px}
-section{overflow:hidden}details+details{border-top:1px solid #e3e8ef}summary{padding:16px;cursor:pointer}
-summary:hover{background:#f8fafc}summary strong{flex:1;min-width:120px;overflow-wrap:anywhere}
-small,time{color:#50677e}span{padding:3px 10px;background:#e6efff;border-radius:6px;font-size:13px}
-.waiting{background:#fff1ce;color:#804c00}.completed{background:#dcf6ed;color:#116653}
-article,p{padding:15px 20px;margin:0;white-space:pre-wrap;overflow-wrap:anywhere}article{background:#f6f9fc}
-footer{justify-content:flex-end;margin:14px 0 28px}main{padding-bottom:60px}
-select{max-width:100%}nav button{min-width:7em}#repos p{overflow-wrap:anywhere}
-#notice{background:#fff1ce;color:#653e00;border-radius:9px;margin:12px 0}
-#hint{display:block;margin:-10px 0 12px}.next{width:100%;color:#635021;overflow-wrap:anywhere}
-@media(max-width:560px){nav button{flex:1 1 42%;padding:8px 12px}.row select{width:100%}summary strong{min-width:100%}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:#f4f7fa;color:#193147;font:15px/1.65 system-ui,sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+main,header>div,nav{width:min(1100px,92%);margin:auto}
+header{background:#122d43;color:white}
+header>div,nav,.row,footer,.line{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header>div,.line{justify-content:space-between}
+header>div{min-height:62px;padding:10px 0}
+header strong{font-size:19px;letter-spacing:.02em}
+#live{color:#ffcf95;font-size:13px}#live.ok{color:#8de9d0}
+nav{gap:4px}
+nav button{color:#cddde8;border:0;border-bottom:3px solid transparent;border-radius:0;background:none;padding:10px 16px}
+nav button:hover,nav button[aria-current]{color:white;background:#ffffff0d;border-color:#69ddc3}
+h1{font-size:25px;margin:26px 0 14px}h2{font-size:18px;margin:0}h3{margin:0;font-size:17px}
+.line{margin:25px 0 10px}
+small,time,.muted{color:#51697d;font-size:13px}
+button,input,select,.panel{background:white;border:1px solid #d6e0e8;border-radius:10px;color:inherit;font:inherit}
+button,input,select{padding:8px 13px;cursor:pointer;max-width:100%}
+button:hover,button[aria-pressed=true]{border-color:#087869;color:#086155;background:#edfcf7}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid #3594cf;outline-offset:2px}
+input{flex:1;min-width:200px;cursor:text}
+.row{margin:14px 0;gap:8px}
+#states button{font-size:14px}
+#metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:12px}
+#metrics button{text-align:left;padding:14px 18px;font-size:14px}
+#metrics b{display:block;font-size:29px;line-height:1.35;margin-top:6px}
+#metrics .attention{color:#914807;border-color:#eacb9d;background:#fffaf1}
+#metrics .attention:hover{border-color:#ab651f}
+.grid{display:grid;grid-template-columns:2fr repeat(4,1fr) 2fr;gap:12px;align-items:center;padding:14px 18px;text-align:right}
+.grid>:first-child{text-align:left;min-width:0}
+.grid+.grid,.panel>details+details,.environment+.environment{border-top:1px solid #e2e9ef}
+.link{color:#086c61;border:0;background:none;padding:0;font-weight:600;border-radius:3px;text-align:left}
+.link:hover{text-decoration:underline;background:none}
+.progress{display:flex;align-items:center;gap:10px;justify-content:end}
+progress{accent-color:#0e8576;width:100%;min-width:0;height:12px}
+.progress strong{min-width:3em}
+.grid small{display:none}
+summary{padding:16px 20px;cursor:pointer}
+summary:hover,.technical{background:#f7fafc}
+summary::marker{color:#698296}
+summary strong{margin-left:10px}
+time{float:right}
+.badge{padding:3px 10px;background:#e6efff;color:#20528a;border-radius:6px;font-size:13px;margin:0 10px 0 4px}
+.waiting,.reason,#notice{background:#fff1ce;color:#804c00}
+.completed{background:#dcf6ed;color:#116653}
+.note{margin-top:7px;font-size:14px;white-space:pre-wrap}
+.reason{display:inline-block;padding:3px 9px;border-radius:5px;font-size:13px}
+article,p,.environment{padding:14px 20px;margin:0;white-space:pre-wrap}
+article{border-top:1px solid #e2e9ef}
+.technical summary{font-weight:600;color:#405970}
+footer{justify-content:flex-end;margin:14px 0 28px}
+main{padding-bottom:45px}
+#notice{border-radius:9px;margin:12px 0}
+#hint{display:block;margin-top:24px}
+@media(max-width:800px){
+ #metrics{gap:6px}#metrics button{padding:10px;font-size:13px}
+ .grid{grid-template-columns:repeat(4,1fr);gap:8px;text-align:left;padding:12px}
+ .grid>:first-child,.progress{grid-column:1/-1}
+ .grid small{display:block}.grid:first-child{display:none}
+ .line{gap:4px}
+}
+@media(max-width:600px){
+ header>div{gap:4px}header strong{font-size:17px}
+ nav{gap:1px}nav button{padding:9px 5px;font-size:13px}
+ #metrics{grid-template-columns:repeat(2,1fr)}#metrics button:first-child{grid-column:1/-1}
+ #metrics b{display:inline;margin-left:10px;font-size:21px}
+ .row select:first-child,input{width:100%;flex-basis:100%}
+ summary strong,time{float:none;display:block;margin:5px 0 0}
+ summary,article,p,.environment{padding:12px}
+}
 </style>
-<header><div><strong>◒ Orca <small> / </small> Workspace</strong><div id="live" role="status">接続中</div></div></header>
-<main><h1>作業状況</h1><small id="hint">閲覧専用 · タスクを開くと詳細を確認できます。終了は起動した端末で Ctrl+C。</small>
-<p id="notice" role="alert" hidden></p><nav aria-label="状態で絞り込み"></nav>
-<div class="row"><select aria-label="製品"></select><input type="search" placeholder="タスク名・対象・完了条件・次の作業・結果" aria-label="検索"><button id="clear">条件をクリア</button></div>
-<section id="tasks"></section><footer><small id="count" role="status"></small><button id="prev">前へ</button><button id="next">次へ</button></footer>
-<h2>登録リポジトリ</h2><section id="repos"></section></main>
+<header>
+<div><strong>Orca Workspace</strong><div id="live" role="status">台帳に接続しています</div></div>
+<nav aria-label="画面"></nav>
+</header>
+<main>
+<h1>概要</h1>
+<p id="notice" role="alert" hidden></p>
+<section id="overview" hidden>
+<div id="metrics"></div>
+<div class="line"><h2>製品別の状況</h2><small>完了割合は登録タスクの件数で計算します。</small></div>
+<div class="panel" id="summary"></div>
+<div class="line"><h2>最近の更新</h2><button class="link" id="all">すべてのタスクを見る</button></div>
+</section>
+<div id="filters" hidden>
+<div id="states" class="row" role="group" aria-label="状態で絞り込み"></div>
+<div class="row">
+<select id="product" aria-label="製品"></select>
+<input type="search" placeholder="タスク名・対象・完了条件・次の作業・結果" aria-label="検索">
+<select id="sort" aria-label="並び順"><option value="">更新の新しい順</option><option value="oldest">更新の古い順</option><option value="product">製品順</option></select>
+<button id="clear">条件をクリア</button>
+</div>
+</div>
+<section class="panel" id="tasks" hidden></section>
+<footer hidden><small id="count" role="status"></small><button id="prev">前へ</button><button id="next">次へ</button></footer>
+<section class="panel" id="repos" hidden></section>
+<small id="hint">閲覧専用 · 台帳の記録を表示します。Worker の稼働状況や質問は Orca Threads で確認してください。終了は起動した端末で Ctrl+C。</small>
+</main>
 <script nonce="NONCE_VALUE">
-const $=s=>document.querySelector(s), el=(tag,text)=>{const n=document.createElement(tag);n.textContent=text;return n};
-const token=location.hash.slice(1), labels={'':'すべて',active:'進行中',waiting:'確認待ち',completed:'完了'};
-let status='',offset=0,version='',generation=0,timer,last='';
+const $=s=>document.querySelector(s);
+function el(tag,text,style){
+ const node=document.createElement(tag);
+ if(text!==undefined)node.textContent=text;
+ if(style)node.className=style;
+ return node;
+}
+function button(text,action,style){
+ const node=el('button',text,style);
+ node.onclick=action;
+ return node;
+}
+const views={overview:'概要',tasks:'タスク',attention:'要確認',completed:'完了・成果',products:'製品・環境'};
+const labels={'':'すべて',pending:'未完了',active:'進行中',waiting:'確認待ち',completed:'完了'};
+const token=location.hash.slice(1),product=$('#product'),search=$('input'),sort=$('#sort');
+let view='overview',status='',offset=0,version='',generation=0,timer,last='';
 function reset(){offset=0;refresh()}
 function refresh(){generation++;version='';clearTimeout(timer);timer=setTimeout(poll,120)}
-$('#clear').onclick=()=>{status='';$('select').value='';$('input').value='';reset();$('input').focus()};
-$('select').onchange=reset;$('input').oninput=reset;
-$('#prev').onclick=()=>{offset=Math.max(0,offset-30);refresh()};$('#next').onclick=()=>{offset+=30;refresh()};
+function go(target,selected='',state=''){
+ view=target;
+ status=state;
+ product.value=selected;
+ search.value=sort.value='';
+ for(const tab of $('nav').children){
+   if(tab.dataset.view===view)tab.setAttribute('aria-current','page');
+   else tab.removeAttribute('aria-current');
+ }
+ $('h1').textContent=views[view];
+ $('#overview').hidden=$('#repos').hidden=$('#tasks').hidden=$('footer').hidden=true;
+ $('#filters').hidden=view==='overview'||view==='products';
+ $('#states').hidden=view!=='tasks';
+ window.scrollTo(0,0);
+ reset();
+}
+for(const [key,name] of Object.entries(views)){
+ const tab=button(name,()=>go(key));
+ tab.dataset.view=key;
+ $('nav').append(tab);
+}
+$('#all').onclick=()=>go('tasks');
+$('#clear').onclick=()=>{go(view);search.focus()};
+product.onchange=search.oninput=sort.onchange=reset;
+$('#prev').onclick=()=>{offset=Math.max(0,offset-30);refresh()};
+$('#next').onclick=()=>{offset+=30;refresh()};
+
+function overview(data){
+ const sum=key=>data.summary.reduce((n,p)=>n+p[key],0);
+ const metric=(name,n,target,state,style)=>{
+   const item=button(name,()=>go(target,'',state),style);
+   item.append(el('b',n));
+   return item;
+ };
+ $('#metrics').replaceChildren(
+   metric('登録製品',data.products.length,'products'),
+   metric('未完了',sum('active')+sum('waiting'),'tasks','pending'),
+   metric('確認待ち',sum('waiting'),'tasks','waiting'),
+   metric('要確認',sum('attention'),'attention','','attention'),
+   metric('完了',sum('completed'),'completed'));
+ const grid=$('#summary');
+ const header=el('div',undefined,'grid muted');
+ const keys=['active','waiting','attention','completed'];
+ const headings=['進行中','確認待ち','要確認','完了'];
+ for(const name of ['製品',...headings,'完了割合'])header.append(el('div',name));
+ grid.replaceChildren(header);
+ for(const p of data.summary){
+   const row=el('div',undefined,'grid');
+   row.append(button(p.product,()=>go('tasks',p.product),'link'));
+   for(const [i,key] of keys.entries()){
+     const cell=el('div');
+     cell.append(el('small',headings[i]),String(p[key]));
+     row.append(cell);
+   }
+   const total=p.active+p.waiting+p.completed;
+   const progress=el('div',undefined,'progress');
+   if(total){
+     const bar=el('progress');
+     bar.max=total;bar.value=p.completed;
+     bar.setAttribute('aria-label',p.product+' の完了割合');
+     progress.append(bar,el('strong',Math.round(100*p.completed/total)+'%'));
+   }else progress.append(el('span','タスクなし','muted'));
+   row.append(progress);
+   grid.append(row);
+ }
+ if(!data.products.length)grid.replaceChildren(el('p','製品が未登録です。Setup.cmd で製品を登録してください。'));
+}
 function assignment(d){
  const choice=(agent,model,effort)=>[agent,model,effort].filter(Boolean).join(' · ');
  const lines=['割当　'+d.dispatch];
@@ -50,61 +198,100 @@ function assignment(d){
    lines.push('実行時の記録　'+(choice(null,d.runtimeModel,d.runtimeEffort)||'未確認'));
  }
  if(d.warning)lines.push('要確認　'+d.warning);
- return [...lines,d.report||'報告待ち',d.acceptance,d.evidence].filter(Boolean).join('\n');
+ if(!d.received)lines.push('報告待ち');
+ return lines.join('\n');
 }
-function render(data){
- if(offset && !data.tasks.length){offset=Math.max(0,Math.ceil(data.total/30)-1)*30;refresh();return}
- const select=$('select'),product=select.value;
- select.replaceChildren(new Option('全製品',''),...data.products.map(p=>new Option(p.product+' · '+p.model,p.product)));select.value=product;
- $('nav').replaceChildren(...Object.entries(labels).map(([key,name])=>{
-   const button=el('button',name);button.append(el('b',data.counts.reduce((n,c)=>n+(!key||key===c.status?c.n:0),0)));
-   button.setAttribute('aria-pressed',String(status===key));button.onclick=()=>{status=key;reset()};return button;
- }));
- const open=new Set([...document.querySelectorAll('details[open]')].map(n=>n.id));
- const tasks=$('#tasks');tasks.replaceChildren();
- for(const t of data.tasks){
-   const item=el('details',''),head=el('summary',''),badge=el('span',labels[t.status]);badge.className=t.status;
-   item.id='task-'+t.id;item.open=open.has(item.id);
-   head.append(badge,el('small',t.product),el('strong',t.title),el('time',new Date(t.updated).toLocaleString('ja-JP')));
-   if(t.status!=='completed'&&t.next){
-     const next=el('small','次の作業　'+t.next);next.className='next';head.append(next);
-   }
-   item.append(head,el('article',['対象・許可範囲　'+t.scope,'完了条件　'+t.criteria,t.status==='completed'&&t.next&&'次の作業　'+t.next,t.result&&'結果　'+t.result,t.evidence&&'根拠　'+t.evidence].filter(Boolean).join('\n')));
+function taskItem(t,open){
+ const item=el('details'),head=el('summary');
+ item.id='task-'+t.id;
+ item.open=open.has(item.id);
+ head.append(el('span',labels[t.status],'badge '+t.status),el('small',t.product),el('strong',t.title),
+   el('time','更新 '+new Date(t.updated).toLocaleString('ja-JP')));
+ if(t.status!=='completed'&&t.next)head.append(el('div','次の作業　'+t.next,'note'));
+ const reasons=t.reasons.filter(reason=>reason!==labels[t.status]);
+ if(reasons.length)head.append(el('div',reasons.join(' · '),'note reason'));
+ const result=[t.result&&'結果　'+t.result,t.evidence&&'根拠　'+t.evidence].filter(Boolean).join('\n');
+ if(view==='completed'&&result)head.append(el('div',result,'note'));
+ item.append(head,el('article',['対象・許可範囲　'+t.scope,'完了条件　'+t.criteria,
+   t.status==='completed'&&t.next&&'次の作業　'+t.next,view!=='completed'&&result].filter(Boolean).join('\n')));
+ for(const d of t.history){
+   if(d.received)item.append(el('article','割当　'+d.dispatch+'\n報告　'+d.report+'\n受入記録　'+d.acceptance+'\n根拠　'+d.evidence));
+ }
+ if(t.placement||t.history.length){
+   const tech=el('details',undefined,'technical');
+   tech.id='tech-'+t.id;
+   tech.open=open.has(tech.id);
+   tech.append(el('summary','技術詳細'));
    if(t.placement){
      const {root,diagnosis,members}=t.placement;
      const lines=['準備時の作業場所　'+root,'モデル候補　'+diagnosis.common];
      members.forEach((m,i)=>lines.push(m.checkout+'　'+m.branch+'　'+m.head+(diagnosis.members[i]?'　'+diagnosis.members[i]:'')));
-     item.append(el('article',lines.join('\n')));
+     tech.append(el('article',lines.join('\n')));
    }
-   for(const d of t.history)item.append(el('article',assignment(d)));
-   tasks.append(item);
+   for(const d of t.history)tech.append(el('article',assignment(d)));
+   item.append(tech);
  }
+ return item;
+}
+function environments(data){
+ const repos=$('#repos');
+ repos.replaceChildren();
+ for(const p of data.products){
+   const block=el('div',undefined,'environment');
+   block.append(el('h3',p.product),el('div','要求モデル　'+p.model,'muted'));
+   const paths=data.repos.filter(r=>r.product===p.product);
+   for(const r of paths)block.append(el('div',r.path+(r.folderOnly?'（フォルダ限定・子の照会不可）':'')));
+   if(!paths.length)block.append(el('div','元 Git は未登録です。登録方法は docs/workspace.md を参照してください。'));
+   repos.append(block);
+ }
+ if(!data.products.length)repos.append(el('p','製品が未登録です。Setup.cmd で製品を登録してください。'));
+}
+function render(data){
+ if(offset&&!data.tasks.length){offset=Math.max(0,Math.ceil(data.total/30)-1)*30;refresh();return}
+ const selected=product.value;
+ product.replaceChildren(new Option('全製品',''),...data.products.map(p=>new Option(p.product+' · '+p.model,p.product)));
+ product.value=selected;
+ if(view==='products'){environments(data);$('#repos').hidden=false;return}
+ if(view==='overview'){overview(data);$('#overview').hidden=false}
+ if(view==='tasks'){
+   $('#states').replaceChildren(...Object.entries(labels).map(([key,name])=>{
+     const n=data.counts.reduce((sum,c)=>sum+(!key||key===c.status||key==='pending'&&c.status!=='completed'?c.n:0),0);
+     const choice=button(name+'　'+n,()=>{status=key;reset()});
+     choice.setAttribute('aria-pressed',String(status===key));
+     return choice;
+   }));
+ }
+ const open=new Set([...document.querySelectorAll('details[open]')].map(n=>n.id));
+ const tasks=$('#tasks');
+ tasks.hidden=false;
+ tasks.replaceChildren(...data.tasks.map(t=>taskItem(t,open)));
  if(!data.tasks.length){
    const message=!data.products.length?'製品が未登録です。Setup.cmd で製品を登録してください。'
-     :status||$('input').value.trim()?'条件に合うタスクがありません。「条件をクリア」で全件に戻れます。'
+     :status||selected||search.value.trim()?'条件に合うタスクがありません。「条件をクリア」で絞り込みを解除できます。'
+     :view==='attention'?'要確認のタスクはありません。'
+     :view==='completed'?'完了したタスクはありません。'
      :'タスクはまだありません。製品専用 Bot に作業を依頼すると、登録されたタスクがここに表示されます。';
    tasks.append(el('p',message));
  }
- $('#count').textContent=!data.total?'0 件':data.total+' 件中 '+(data.tasks.length?offset+1:0)+'–'+(offset+data.tasks.length)+' 件';
+ $('footer').hidden=view==='overview';
+ $('#count').textContent=!data.total?'0 件':data.total+' 件中 '+(offset+1)+'〜'+(offset+data.tasks.length)+' 件';
  $('#prev').disabled=!offset;$('#next').disabled=offset+30>=data.total;
- $('#repos').replaceChildren(...data.repos.map(r=>el('p',r.product+'　'+r.path+(r.folderOnly?'（フォルダ限定・子の照会不可）':''))));
- if(!data.repos.length)$('#repos').append(el('p',data.products.length?'元 Git は未登録です。登録方法は docs/workspace.md を参照してください。':'製品の登録後に元 Git を追加できます。'));
 }
 async function poll(){
- const g=generation, live=$('#live');
+ const g=generation,live=$('#live');
  try{
-   const query=new URLSearchParams({version,product:$('select').value,status,offset,q:$('input').value});
+   const query=new URLSearchParams({view,version,product:product.value,status,offset,q:search.value,sort:sort.value});
    const response=await fetch('/data?'+query,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(4000)});
    if(!response.ok)throw Error();
    const data=response.status===204?null:await response.json();
    if(g!==generation)return;
    if(data){render(data);if(g!==generation)return;version=data.version}
    $('#notice').hidden=true;
-   last=new Date().toLocaleTimeString('ja-JP');live.textContent='● 接続中　'+last;live.className='ok';
+   last=new Date().toLocaleTimeString('ja-JP');live.textContent='● 台帳に接続中　'+last;live.className='ok';
  }catch{if(g===generation){version='';live.className='';const notice=$('#notice');notice.hidden=false;
    notice.textContent='自動再接続中です。表示は最新の条件や状態と異なる場合があります。端末を終了した場合は再起動し、新しい URL を開いてください。';
    live.textContent='更新停止　最終確認 '+(last||'なし')}}
  finally{if(g===generation)timer=setTimeout(poll,1000)}
 }
-poll();
+go('overview');
 </script></html>
