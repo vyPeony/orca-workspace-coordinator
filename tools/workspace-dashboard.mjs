@@ -6,30 +6,76 @@ import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 
-function snapshot(db,params) {
-  const product=params.get('product')||'', status=params.get('status')||'', search=params.get('q')||'';
+const week=7*24*60*60*1000;
+
+function snapshot(db,params,version,now) {
+  const view=params.get('view')||'tasks';
+  const product=params.get('product')||'', search=(params.get('q')||'').trim();
+  const status=view==='completed'?'completed':params.get('status')||'';
   const offset=Number(params.get('offset'));
   if (!Number.isSafeInteger(offset)||offset<0) throw new Error();
-  const match=" WHERE (?='' OR product=?) AND instr(lower(title||' '||scope||' '||criteria||' '||next||' '||result),lower(?))>0";
-  const args=[product,product,search.trim()];
-  const filter=match+" AND (?='' OR status=?)";
+  const sort=params.get('sort');
+  const order=sort==='oldest'?'updated,id':sort==='product'?'product,updated DESC,id DESC':'updated DESC,id DESC';
   db.exec('BEGIN');
   try {
     const products=db.prepare('SELECT product,model FROM products ORDER BY product').all();
-    const counts=db.prepare('SELECT status,count(*) AS n FROM tasks'+match+' GROUP BY status').all(...args);
-    const total=counts.reduce((n,c)=>n+(!status||status===c.status?c.n:0),0);
-    const tasks=db.prepare('SELECT * FROM tasks'+filter+' ORDER BY updated DESC,id DESC LIMIT 30 OFFSET ?').all(...args,status,status,offset);
-    const history=db.prepare(historyQuery(hasContext(db),true));
+    const repos=db.prepare(`SELECT product,path,selector IS NULL AS folderOnly FROM ${registrations(db)}
+      WHERE ?='' OR product=? ORDER BY product,path`).all(product,product);
+    if (view==='products') return {version,products,repos,counts:[],total:0,tasks:[]};
+
+    const context=hasContext(db);
+    const reasonsByTask=new Map();
+    const records=db.prepare(`SELECT d.task,d.requested,d.effective,r.created AS received
+      ${context?',c.agent,c.effectiveAgent,c.requestedEffort,c.effectiveEffort,c.runtimeModel,c.runtimeEffort':''}
+      FROM dispatches d JOIN tasks t ON t.id=d.task LEFT JOIN receipts r USING(dispatch)
+      ${context?'LEFT JOIN dispatch_context c USING(dispatch)':''}
+      WHERE t.status!='completed' AND (?='' OR t.product=?)`);
+    for (const record of records.iterate(product,product)) {
+      const warning=selectionWarning(record);
+      if (!warning && !record.received) continue;
+      const reasons=reasonsByTask.get(record.task)??new Set();
+      if (warning) reasons.add(warning);
+      if (record.received) reasons.add('報告記録あり・タスク未完了');
+      reasonsByTask.set(record.task,reasons);
+    }
+
+    const summary=new Map(products.filter(p=>!product||p.product===product).map(p=>
+      [p.product,{product:p.product,active:0,waiting:0,completed:0,attention:0}]));
+    const counts=new Map(), tasks=[];
+    const rows=db.prepare(`SELECT id,product,status,updated FROM tasks WHERE (?='' OR product=?)
+      AND (?='' OR instr(lower(title||' '||scope||' '||criteria||' '||next||' '||result),lower(?))>0)
+      ORDER BY ${order}`);
+    const detail=db.prepare('SELECT * FROM tasks WHERE id=?');
+    const history=db.prepare(historyQuery(context,true));
     const placement=hasPlacements(db)?db.prepare('SELECT snapshot FROM task_placements WHERE task=?'):null;
-    for (const task of tasks) {
+    let total=0,expires=Infinity;
+    for (const row of rows.iterate(product,product,search,search)) {
+      const reasons=[...reasonsByTask.get(row.id)??[]];
+      if (row.status==='waiting') reasons.unshift('確認待ち');
+      if (row.status!=='completed') {
+        const deadline=Date.parse(row.updated)+week;
+        if (deadline<=now) reasons.push('7日以上更新なし');
+        else expires=Math.min(expires,deadline);
+      }
+      const group=summary.get(row.product);
+      group[row.status]++;
+      if (reasons.length) group.attention++;
+      if (view==='attention' && !reasons.length) continue;
+      counts.set(row.status,(counts.get(row.status)??0)+1);
+      if (status==='pending'?row.status==='completed':status && status!==row.status) continue;
+      total++;
+      if (total<=offset || tasks.length>=(view==='overview'?5:30)) continue;
+      const task=detail.get(row.id);
+      task.reasons=reasons;
       task.history=history.all(task.id).map(d=>({...d,warning:selectionWarning(d)}));
       const saved=JSON.parse(placement?.get(task.id)?.snapshot??'null');
       if (saved) task.placement={root:saved.root,diagnosis:saved.diagnosis,
         members:saved.members.map(({source,checkout,branch,head})=>({source,checkout,branch,head}))};
+      tasks.push(task);
     }
-    const repos=db.prepare(`SELECT product,path,selector IS NULL AS folderOnly FROM ${registrations(db)}
-      WHERE ?='' OR product=? ORDER BY product,path`).all(product,product);
-    return {products,counts,total,tasks,repos};
+    return {version:Number.isFinite(expires)?version+'.'+expires:version,
+      products,counts:Array.from(counts,([status,n])=>({status,n})),total,tasks,repos,
+      summary:view==='overview'?[...summary.values()]:undefined};
   } finally { db.exec('ROLLBACK'); }
 }
 
@@ -55,9 +101,11 @@ export function serve(db,launch) {
     try {
       const version=db.prepare('PRAGMA data_version').get().data_version;
       const params=new URL(req.url,origin).searchParams;
-      if (params.get('version')===String(version)) return finish(204);
+      const now=Date.now();
+      const [previous,expires]=params.get('version')?.split('.')??[];
+      if (previous===String(version) && (!expires || now<Number(expires))) return finish(204);
       res.setHeader('Content-Type','application/json');
-      return finish(200,JSON.stringify({version,...snapshot(db,params)}));
+      return finish(200,JSON.stringify(snapshot(db,params,version,now)));
     } catch { return finish(503); }
   });
   server.on('close',()=>db.close());

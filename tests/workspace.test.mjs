@@ -156,6 +156,84 @@ test('ブラウザ専用の読取 API は認証、更新検知、絞り込みを
   } finally { viewer.kill(); await once(viewer,'exit'); }
 });
 
+test('閲覧 API は全製品の概要と未完了の要確認理由を返す',async t=>{
+  const {tool,env,home,ok}=fixture(t);
+  const newTask=(product,title)=>String(ok('task',product,title,'対象','条件','次').id);
+  ok('product','Beacon','vendor/model');
+  ok('product','Comet','vendor/model');
+  const waiting=newTask('Atlas','確認待ち');
+  const mismatch=newTask('Atlas','モデル差異');
+  const stale=newTask('Atlas','更新なし');
+  const received=newTask('Atlas','報告あり');
+  const completed=newTask('Atlas','完了済み');
+  const other=newTask('Beacon','別製品の確認待ち');
+  ok('progress','Atlas',waiting,'1','waiting','要確認');
+  ok('progress','Beacon',other,'1','waiting','要確認');
+  ok('dispatch','Atlas',mismatch,'1','mismatch','r','t','w','vendor/other');
+  ok('progress','Atlas',mismatch,'2','active','作業を継続');
+
+  for (const [id,model] of [['1','vendor/other'],[received,'vendor/model'],[completed,'vendor/other']]) {
+    ok('dispatch','Atlas',id,'1','d'+id,'r','t','w',model);
+    ok('receipt','Atlas',id,'2','d'+id,'m'+id,'報告','受入','根拠');
+  }
+  ok('dispatch','Atlas','1','3','retry','r','t','w','vendor/other');
+  ok('progress','Atlas',received,'3','active','作業を継続');
+  ok('complete','Atlas',completed,'3','完了','確認');
+
+  const db=new DatabaseSync(join(home,'workspace.db'));
+  try {
+    const now=Date.now();
+    const daysAgo=days=>new Date(now-days*24*60*60*1000).toISOString();
+    db.prepare('UPDATE tasks SET updated=? WHERE id IN (?,?,?)').run(daysAgo(7),1,Number(stale),Number(completed));
+    const add=db.prepare('INSERT INTO tasks(product,title,scope,criteria,next,updated) VALUES (?,?,?,?,?,?)');
+    for (let i=1;i<=31;i++) add.run('Atlas','追加 '+i,'対象','条件','次',daysAgo(6));
+  } finally {db.close();}
+
+  const viewer=spawn(process.execPath,[tool,'dashboard'],{env,timeout:15000});
+  try {
+    const url=new URL((await once(viewer.stdout,'data'))[0].toString().trim());
+    const headers={Authorization:'Bearer '+url.hash.slice(1)};
+    const data=async params=>{
+      const response=await fetch(url.origin+'/data?'+new URLSearchParams(params),{headers});
+      assert.equal(response.status,200);
+      return response.json();
+    };
+    const overview=await data({view:'overview'});
+    assert.deepEqual(overview.summary.toSorted((a,b)=>a.product.localeCompare(b.product)),[
+      {product:'Atlas',active:34,waiting:2,completed:1,attention:5},
+      {product:'Beacon',active:0,waiting:1,completed:0,attention:1},
+      {product:'Comet',active:0,waiting:0,completed:0,attention:0}
+    ]);
+    const pending=await data({status:'pending'});
+    const rest=await data({status:'pending',offset:'30'});
+    assert.equal(pending.total,37);
+    assert.equal(pending.tasks.length,30);
+    assert.equal(rest.tasks.length,7);
+    assert.ok([...pending.tasks,...rest.tasks].every(task=>['active','waiting'].includes(task.status)));
+
+    const attention=await data({view:'attention'});
+    assert.equal(attention.total,6);
+    assert.deepEqual(attention.tasks.map(task=>task.id).sort((a,b)=>a-b),[1,waiting,mismatch,stale,received,other].map(Number));
+    const reasons=new Map(attention.tasks.map(task=>[String(task.id),task.reasons]));
+    const individual=[waiting,mismatch,stale,received].map(id=>{
+      const [reason]=reasons.get(id);
+      assert.deepEqual(reasons.get(id),[reason]);
+      assert.equal(typeof reason,'string');
+      assert.ok(reason.length);
+      return reason;
+    });
+    assert.equal(new Set(individual).size,4);
+    assert.deepEqual(reasons.get('1').toSorted(),individual.toSorted());
+    assert.deepEqual(reasons.get(other),reasons.get(waiting));
+    const atlas=await data({view:'attention',product:'Atlas'});
+    assert.equal(atlas.total,5);
+    assert.ok(atlas.tasks.every(task=>task.product==='Atlas'));
+    const done=await data({view:'completed'});
+    assert.equal(done.total,1);
+    assert.deepEqual(done.tasks.map(({id,status})=>[id,status]),[[Number(completed),'completed']]);
+  } finally {viewer.kill(); await once(viewer,'exit');}
+});
+
 test('対話設定と一括試験は別の領域で動き、試験は復元まで確認する',t=>{
   const {root,env,tool}=fixture(t);
   const home=join(root,'Other');
